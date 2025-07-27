@@ -1,0 +1,557 @@
+import cv2
+import torch
+import time
+import numpy as np
+import openal
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+import threading
+import os
+
+
+class VistaStyleGUI:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Visual Augmentation System")
+        self.root.geometry("650x600")
+        self.root.resizable(True, True)
+
+        # Vista-style colors
+        self.vista_bg = "#f0f0f0"
+        self.vista_dark_blue = "#1f4788"
+        self.vista_light_blue = "#4a90e2"
+        self.vista_glass = "#e8f0fe"
+        self.vista_border = "#c0c0c0"
+        self.vista_button = "#e1ecf4"
+
+        # Configure root window
+        self.root.configure(bg=self.vista_bg)
+
+        # System state variables
+        self.running = False
+        self.cap = None
+        self.source = None
+        self.midas = None
+        self.transform = None
+        self.device = None
+        self.audio_file = "noise-only.wav"
+        self.volume = 0.5
+        self.threshold_value = 200
+        self.fps_counter = 0
+
+        # Model selection
+        self.model_type = tk.StringVar(value="MiDaS_small")
+
+        # Thread for the main processing loop
+        self.processing_thread = None
+        self.stop_event = threading.Event()
+
+        self.setup_vista_style()
+        self.setup_ui()
+
+    def setup_vista_style(self):
+        # Configure ttk styles for Vista look
+        style = ttk.Style()
+
+        # Try to use a Vista-like theme as base
+        try:
+            style.theme_use('vista')
+        except:
+            try:
+                style.theme_use('winnative')
+            except:
+                style.theme_use('default')
+
+        # Configure custom styles
+        style.configure('Vista.TFrame',
+                        background=self.vista_glass,
+                        relief='raised',
+                        borderwidth=1)
+
+        style.configure('VistaTitle.TLabel',
+                        background=self.vista_glass,
+                        foreground=self.vista_dark_blue,
+                        font=('Segoe UI', 14, 'bold'))
+
+        style.configure('VistaHeader.TLabel',
+                        background=self.vista_glass,
+                        foreground=self.vista_dark_blue,
+                        font=('Segoe UI', 10, 'bold'))
+
+        style.configure('Vista.TLabel',
+                        background=self.vista_glass,
+                        foreground='#333333',
+                        font=('Segoe UI', 9))
+
+        style.configure('VistaButton.TButton',
+                        background=self.vista_button,
+                        foreground=self.vista_dark_blue,
+                        font=('Segoe UI', 9),
+                        padding=(10, 5),
+                        relief='raised')
+
+        style.map('VistaButton.TButton',
+                  background=[('active', self.vista_light_blue),
+                              ('pressed', '#3a7bd5')])
+
+        style.configure('VistaAccent.TButton',
+                        background=self.vista_light_blue,
+                        foreground='white',
+                        font=('Segoe UI', 9, 'bold'),
+                        padding=(15, 8),
+                        relief='raised')
+
+        style.map('VistaAccent.TButton',
+                  background=[('active', '#357abd'),
+                              ('pressed', '#2a5d94')])
+
+        style.configure('Vista.TCombobox',
+                        fieldbackground='white',
+                        background=self.vista_button,
+                        borderwidth=1,
+                        relief='sunken')
+
+        style.configure('Vista.Horizontal.TScale',
+                        background=self.vista_glass,
+                        troughcolor='#d0d0d0',
+                        borderwidth=1,
+                        lightcolor='#ffffff',
+                        darkcolor='#808080')
+
+    def create_vista_frame(self, parent, text="", **kwargs):
+        # Create a frame with Vista-style appearance
+        frame = tk.Frame(parent,
+                         bg=self.vista_glass,
+                         relief='raised',
+                         bd=1,
+                         **kwargs)
+
+        # Add a subtle gradient effect using labels
+        gradient_frame = tk.Frame(frame, bg=self.vista_glass, height=3)
+        gradient_frame.pack(fill='x', side='top')
+
+        # Add title if provided
+        if text:
+            title_frame = tk.Frame(frame, bg=self.vista_dark_blue, height=25)
+            title_frame.pack(fill='x', side='top')
+            title_frame.pack_propagate(False)
+
+            title_label = tk.Label(title_frame,
+                                   text=text,
+                                   bg=self.vista_dark_blue,
+                                   fg='white',
+                                   font=('Segoe UI', 10, 'bold'))
+            title_label.pack(pady=3)
+
+        return frame
+
+    def setup_ui(self):
+        # Main container with Vista glass effect
+        main_container = tk.Frame(self.root, bg=self.vista_bg, padx=15, pady=15)
+        main_container.pack(fill='both', expand=True)
+
+        # Title section with Vista-style header
+        title_frame = self.create_vista_frame(main_container, "Visual Augmentation System")
+        title_frame.pack(fill='x', pady=(0, 15))
+
+        title_content = tk.Frame(title_frame, bg=self.vista_glass, padx=20, pady=15)
+        title_content.pack(fill='x')
+
+        icon_label = tk.Label(title_content, text="🎯", bg=self.vista_glass,
+                              font=('Segoe UI', 20))
+        icon_label.pack(side='left', padx=(0, 10))
+
+        desc_label = tk.Label(title_content,
+                              text="Advanced depth perception and spatial audio system",
+                              bg=self.vista_glass,
+                              fg=self.vista_dark_blue,
+                              font=('Segoe UI', 10))
+        desc_label.pack(side='left')
+
+        # Configuration Panel
+        config_frame = self.create_vista_frame(main_container, "System Configuration")
+        config_frame.pack(fill='x', pady=(0, 15))
+
+        config_content = tk.Frame(config_frame, bg=self.vista_glass, padx=20, pady=15)
+        config_content.pack(fill='both', expand=True)
+
+        # Create grid layout
+        config_content.columnconfigure(1, weight=1)
+
+        # Model Selection with Vista styling
+        tk.Label(config_content, text="Model Type:",
+                 bg=self.vista_glass, fg=self.vista_dark_blue,
+                 font=('Segoe UI', 9, 'bold')).grid(row=0, column=0, sticky='w', pady=8, padx=(0, 10))
+
+        model_frame = tk.Frame(config_content, bg=self.vista_glass)
+        model_frame.grid(row=0, column=1, sticky='w', pady=8)
+
+        model_combo = ttk.Combobox(model_frame, textvariable=self.model_type,
+                                   values=["MiDaS_small", "DPT_Hybrid", "DPT_Large"],
+                                   state="readonly", width=25, style='Vista.TCombobox')
+        model_combo.pack(side='left')
+
+        # Audio File Selection
+        tk.Label(config_content, text="Audio File:",
+                 bg=self.vista_glass, fg=self.vista_dark_blue,
+                 font=('Segoe UI', 9, 'bold')).grid(row=1, column=0, sticky='w', pady=8, padx=(0, 10))
+
+        audio_frame = tk.Frame(config_content, bg=self.vista_glass)
+        audio_frame.grid(row=1, column=1, columnspan=2, sticky='ew', pady=8)
+        audio_frame.columnconfigure(0, weight=1)
+
+        self.audio_label = tk.Label(audio_frame, text=self.audio_file,
+                                    bg='white', fg='#333333',
+                                    relief='sunken', bd=1,
+                                    font=('Segoe UI', 9),
+                                    anchor='w', padx=5, pady=3)
+        self.audio_label.grid(row=0, column=0, sticky='ew', padx=(0, 5))
+
+        browse_btn = ttk.Button(audio_frame, text="Browse...",
+                                command=self.browse_audio_file,
+                                style='VistaButton.TButton')
+        browse_btn.grid(row=0, column=1)
+
+        # Volume Control with Vista slider
+        tk.Label(config_content, text="Volume:",
+                 bg=self.vista_glass, fg=self.vista_dark_blue,
+                 font=('Segoe UI', 9, 'bold')).grid(row=2, column=0, sticky='w', pady=8, padx=(0, 10))
+
+        volume_frame = tk.Frame(config_content, bg=self.vista_glass)
+        volume_frame.grid(row=2, column=1, columnspan=2, sticky='ew', pady=8)
+        volume_frame.columnconfigure(0, weight=1)
+
+        self.volume_var = tk.DoubleVar(value=self.volume)
+        volume_scale = ttk.Scale(volume_frame, from_=0.0, to=1.0,
+                                 variable=self.volume_var, orient='horizontal',
+                                 command=self.update_volume,
+                                 style='Vista.Horizontal.TScale')
+        volume_scale.grid(row=0, column=0, sticky='ew', padx=(0, 10))
+
+        self.volume_label = tk.Label(volume_frame, text=f"{self.volume:.2f}",
+                                     bg=self.vista_glass, fg=self.vista_dark_blue,
+                                     font=('Segoe UI', 9, 'bold'),
+                                     width=6, relief='sunken', bd=1)
+        self.volume_label.grid(row=0, column=1)
+
+        # Threshold Control
+        tk.Label(config_content, text="Threshold:",
+                 bg=self.vista_glass, fg=self.vista_dark_blue,
+                 font=('Segoe UI', 9, 'bold')).grid(row=3, column=0, sticky='w', pady=8, padx=(0, 10))
+
+        threshold_frame = tk.Frame(config_content, bg=self.vista_glass)
+        threshold_frame.grid(row=3, column=1, columnspan=2, sticky='ew', pady=8)
+        threshold_frame.columnconfigure(0, weight=1)
+
+        self.threshold_var = tk.IntVar(value=self.threshold_value)
+        threshold_scale = ttk.Scale(threshold_frame, from_=50, to=255,
+                                    variable=self.threshold_var, orient='horizontal',
+                                    command=self.update_threshold,
+                                    style='Vista.Horizontal.TScale')
+        threshold_scale.grid(row=0, column=0, sticky='ew', padx=(0, 10))
+
+        self.threshold_label = tk.Label(threshold_frame, text=str(self.threshold_value),
+                                        bg=self.vista_glass, fg=self.vista_dark_blue,
+                                        font=('Segoe UI', 9, 'bold'),
+                                        width=6, relief='sunken', bd=1)
+        self.threshold_label.grid(row=0, column=1)
+
+        # Resolution Control
+        tk.Label(config_content, text="Resolution:",
+                 bg=self.vista_glass, fg=self.vista_dark_blue,
+                 font=('Segoe UI', 9, 'bold')).grid(row=4, column=0, sticky='w', pady=8, padx=(0, 10))
+
+        self.resolution_var = tk.StringVar(value="1280x720")
+        resolution_combo = ttk.Combobox(config_content, textvariable=self.resolution_var,
+                                        values=["640x480", "1280x720", "1920x1080"],
+                                        state="readonly", width=15, style='Vista.TCombobox')
+        resolution_combo.grid(row=4, column=1, sticky='w', pady=8)
+
+        # Control Panel
+        control_frame = self.create_vista_frame(main_container, "System Control")
+        control_frame.pack(fill='x', pady=(0, 15))
+
+        control_content = tk.Frame(control_frame, bg=self.vista_glass, padx=20, pady=20)
+        control_content.pack()
+
+        # Vista-style buttons with proper spacing
+        button_container = tk.Frame(control_content, bg=self.vista_glass)
+        button_container.pack()
+
+        self.start_button = ttk.Button(button_container, text="▶ Start System",
+                                       command=self.start_system,
+                                       style='VistaAccent.TButton')
+        self.start_button.pack(side='left', padx=(0, 15))
+
+        self.stop_button = ttk.Button(button_container, text="⏹ Stop System",
+                                      command=self.stop_system,
+                                      state='disabled',
+                                      style='VistaButton.TButton')
+        self.stop_button.pack(side='left', padx=(0, 15))
+
+        init_button = ttk.Button(button_container, text="⚙ Initialize Model",
+                                 command=self.initialize_model,
+                                 style='VistaButton.TButton')
+        init_button.pack(side='left')
+
+        # Status Panel with Vista glass effect
+        status_frame = self.create_vista_frame(main_container, "System Status")
+        status_frame.pack(fill='x')
+
+        status_content = tk.Frame(status_frame, bg=self.vista_glass, padx=20, pady=15)
+        status_content.pack(fill='x')
+        status_content.columnconfigure(1, weight=1)
+
+        # Status indicators with Vista styling
+        status_items = [
+            ("Status:", "status_label", "Ready", "green"),
+            ("FPS:", "fps_label", "0", "#333333"),
+            ("Device:", "device_label", "Not initialized", "#666666")
+        ]
+
+        for i, (label_text, attr_name, initial_value, color) in enumerate(status_items):
+            tk.Label(status_content, text=label_text,
+                     bg=self.vista_glass, fg=self.vista_dark_blue,
+                     font=('Segoe UI', 9, 'bold')).grid(row=i, column=0, sticky='w', pady=3, padx=(0, 15))
+
+            label = tk.Label(status_content, text=initial_value,
+                             bg='white', fg=color,
+                             font=('Segoe UI', 9),
+                             relief='sunken', bd=1,
+                             anchor='w', padx=8, pady=2)
+            label.grid(row=i, column=1, sticky='ew', pady=3)
+            setattr(self, attr_name, label)
+
+        # Vista-style progress bar
+        self.progress = ttk.Progressbar(status_content, mode='indeterminate')
+        self.progress.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(15, 0))
+
+    def browse_audio_file(self):
+        filename = filedialog.askopenfilename(
+            title="Select Audio File",
+            filetypes=[("WAV files", "*.wav"), ("All files", "*.*")]
+        )
+        if filename:
+            self.audio_file = filename
+            self.audio_label.config(text=os.path.basename(filename))
+
+    def update_volume(self, value):
+        self.volume = float(value)
+        self.volume_label.config(text=f"{self.volume:.2f}")
+        if self.source and self.running:
+            try:
+                self.source.set_gain(self.volume)
+            except:
+                pass
+
+    def update_threshold(self, value):
+        self.threshold_value = int(float(value))
+        self.threshold_label.config(text=str(self.threshold_value))
+
+    def initialize_model(self):
+        def init_thread():
+            try:
+                self.status_label.config(text="Initializing model...", fg="orange")
+                self.progress.start()
+
+                # Load MiDaS model
+                model_type = self.model_type.get()
+                self.midas = torch.hub.load("intel-isl/MiDaS", model_type)
+
+                # Move model to GPU if available
+                self.device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+                self.midas.to(self.device)
+                self.midas.eval()
+
+                # Load transforms
+                midas_transforms = torch.hub.load("intel-isl/MiDaS", "transforms")
+                if model_type == "DPT_Large" or model_type == "DPT_Hybrid":
+                    self.transform = midas_transforms.dpt_transform
+                else:
+                    self.transform = midas_transforms.small_transform
+
+                self.progress.stop()
+                self.status_label.config(text="Model initialized", fg="green")
+                self.device_label.config(text=str(self.device))
+
+            except Exception as e:
+                self.progress.stop()
+                self.status_label.config(text=f"Initialization failed", fg="red")
+                messagebox.showerror("Error", f"Failed to initialize model: {str(e)}")
+
+        threading.Thread(target=init_thread, daemon=True).start()
+
+    def start_system(self):
+        if not self.midas:
+            messagebox.showwarning("Warning", "Please initialize the model first!")
+            return
+
+        if not os.path.exists(self.audio_file):
+            messagebox.showerror("Error", f"Audio file not found: {self.audio_file}")
+            return
+
+        self.running = True
+        self.stop_event.clear()
+        self.start_button.config(state="disabled")
+        self.stop_button.config(state="normal")
+        self.status_label.config(text="Running", fg="green")
+
+        # Start processing thread
+        self.processing_thread = threading.Thread(target=self.processing_loop, daemon=True)
+        self.processing_thread.start()
+
+    def stop_system(self):
+        self.running = False
+        self.stop_event.set()
+        self.start_button.config(state="normal")
+        self.stop_button.config(state="disabled")
+        self.status_label.config(text="Stopping...", fg="orange")
+
+    def processing_loop(self):
+        try:
+            # Initialize OpenAL
+            openal.oalInit()
+
+            # Parse resolution
+            width, height = map(int, self.resolution_var.get().split('x'))
+
+            # Open video capture
+            self.cap = cv2.VideoCapture(0)
+            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+
+            # Create audio source
+            self.source = openal.oalOpen(self.audio_file)
+            self.source.set_position([0, 0, 0])
+            self.source.set_gain(self.volume)
+            self.source.play()
+
+            frame_count = 0
+            start_time = time.time()
+
+            while self.running and self.cap.isOpened():
+                success, img = self.cap.read()
+                if not success:
+                    break
+
+                frame_start = time.time()
+                img_copy = img.copy()
+                img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+                # Apply input transforms
+                input_batch = self.transform(img).to(self.device)
+
+                # Prediction and resize to original resolution
+                with torch.no_grad():
+                    prediction = self.midas(input_batch)
+                    prediction = torch.nn.functional.interpolate(
+                        prediction.unsqueeze(1),
+                        size=img.shape[:2],
+                        mode="bicubic",
+                        align_corners=False,
+                    ).squeeze()
+
+                depth_map = prediction.cpu().numpy()
+                depth_map = cv2.normalize(depth_map, None, 0, 1, norm_type=cv2.NORM_MINMAX, dtype=cv2.CV_64F)
+
+                frame_end = time.time()
+                frame_time = frame_end - frame_start
+                fps = 1 / frame_time if frame_time > 0 else 0
+
+                # Update FPS counter
+                frame_count += 1
+                if frame_count % 10 == 0:  # Update every 10 frames
+                    self.root.after(0, lambda: self.fps_label.config(text=f"{fps:.1f}"))
+
+                # Convert depth map to 8-bit for visualization
+                depth_map_vis = (depth_map * 255).astype(np.uint8)
+
+                # Threshold to find the closest objects
+                _, thresh = cv2.threshold(depth_map_vis, self.threshold_value, 255, cv2.THRESH_BINARY)
+
+                # Find contours of the closest objects
+                contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+                # Find the largest contour
+                if contours:
+                    largest_contour = max(contours, key=cv2.contourArea)
+                    x, y, w, h = cv2.boundingRect(largest_contour)
+
+                    # Calculate the center of the object
+                    center_x = x + w // 2
+                    center_y = y + h // 2
+
+                    # Adjust audio source position
+                    source_pos = [2 * (center_x / img.shape[1] - 0.5), 0, 2 * (0.5 - center_y / img.shape[0])]
+                    self.source.set_position(source_pos)
+
+                    # Draw bounding box
+                    cv2.rectangle(img_copy, (x, y), (x + w, y + h), (0, 255, 0), 2)
+                    cv2.rectangle(depth_map_vis, (x, y), (x + w, y + h), (0, 255, 0), 2)
+
+                # Display results
+                img_copy = cv2.cvtColor(img_copy, cv2.COLOR_RGB2BGR)
+                cv2.putText(img_copy, f'FPS: {int(fps)}', (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 255, 0), 2)
+                cv2.imshow('Image', img_copy)
+                cv2.imshow('Depth Map', depth_map_vis)
+
+                if cv2.waitKey(5) & 0xFF == 27 or self.stop_event.is_set():
+                    break
+
+        except Exception as e:
+            self.root.after(0, lambda: messagebox.showerror("Error", f"Processing error: {str(e)}"))
+        finally:
+            # Cleanup
+            if self.source:
+                try:
+                    self.source.stop()
+                    self.source.close()
+                except:
+                    pass
+            if self.cap:
+                self.cap.release()
+            cv2.destroyAllWindows()
+            try:
+                openal.oalQuit()
+            except:
+                pass
+
+            self.root.after(0, self.cleanup_ui)
+
+    def cleanup_ui(self):
+        self.running = False
+        self.start_button.config(state="normal")
+        self.stop_button.config(state="disabled")
+        self.status_label.config(text="Stopped", fg="red")
+        self.fps_label.config(text="0")
+
+
+def main():
+    root = tk.Tk()
+
+    # Set Vista-style window properties
+    root.configure(bg='#f0f0f0')
+
+    # Try to set window icon and properties for Vista feel
+    try:
+        root.iconbitmap(default='')  # You can add a .ico file here
+    except:
+        pass
+
+    app = VistaStyleGUI(root)
+
+    # Handle window close
+    def on_closing():
+        if app.running:
+            app.stop_system()
+            # Wait a moment for cleanup
+            root.after(100, root.destroy)
+        else:
+            root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_closing)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
