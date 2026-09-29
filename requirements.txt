@@ -1,0 +1,43 @@
+# Sound Vision dependencies.
+#
+# The list is deliberately short and every entry is justified: the project targets
+# constrained hardware, so each dependency is a thing that has to work on a
+# Raspberry Pi as well as on a desktop.
+
+# --- required ------------------------------------------------------------- #
+
+numpy>=1.24
+# Arrays, and the only numeric dependency the core layer has.
+
+scipy>=1.10
+# Used for: biquad filtering (lfilter), polyphase HRIR resampling (resample_poly),
+# and FFTs (scipy.fft).  Not used for anything that could be done in numpy without
+# a large cost.
+
+opencv-python>=4.8
+# Stereo calibration, rectification (initUndistortRectifyMap), stereo matching
+# (StereoSGBM/StereoBM), camera capture, and the dependency-free detectors.
+#
+# On a Raspberry Pi prefer the system package, which is built with NEON and is
+# noticeably faster than the PyPI wheel:
+#     sudo apt install python3-opencv
+
+sounddevice>=0.4.6
+# PortAudio bindings for live headphone output.
+# Linux also needs the PortAudio library:
+#     sudo apt install libportaudio2
+
+h5py>=3.8
+# Reads SOFA HRTF datasets, which are HDF5 files.
+
+# --- optional ------------------------------------------------------------- #
+
+# ultralytics>=8.0
+# The 'yolo' detector backend.  Class-aware and accurate, but pulls in PyTorch and
+# is slow on a CPU.  Without it the system uses the dependency-free 'motion'
+# detector, which is class-agnostic but works.  Enable with:
+#     pip install ultralytics
+#
+# pytest>=7.0
+# Optional.  The test suite runs without it:
+#     python tests/run_tests.py

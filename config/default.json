@@ -1,0 +1,227 @@
+{
+  "camera": {
+    "left_index": 0,
+    "right_index": 1,
+    "width": 640,
+    "height": 480,
+    "fps": 30.0,
+    "backend": "auto",
+    "fourcc": "",
+    "calibration_file": "config/calibration.json",
+    "calibration_signature_file": "config/calibration.signature.json",
+    "sync": {
+      "mode": "auto",
+      "max_dt_ms": 5.0,
+      "timestamp_source": "monotonic",
+      "match_tolerance_ms": 2.0,
+      "max_consecutive_drops": 30
+    },
+    "rectify": {
+      "alpha": 0.0,
+      "resize_scale": 1.0,
+      "interpolation": "linear"
+    },
+    "max_frame_age_s": 0.25
+  },
+  "vision": {
+    "detector": {
+      "backend": "auto",
+      "model": "yolov8n.pt",
+      "confidence": 0.35,
+      "nms_iou": 0.45,
+      "input_size": 416,
+      "device": "auto",
+      "max_detections": 24,
+      "classes_of_interest": [],
+      "every_n_frames": 1
+    },
+    "disparity": {
+      "algorithm": "sgbm",
+      "num_disparities": 128,
+      "block_size": 5,
+      "min_disparity": 0,
+      "p1": 0,
+      "p2": 0,
+      "uniqueness_ratio": 10,
+      "speckle_window_size": 100,
+      "speckle_range": 2,
+      "disp12_max_diff": 1,
+      "pre_filter_cap": 63,
+      "num_threads": 0,
+      "speckle_filter": true
+    },
+    "depth": {
+      "min_depth_m": 0.3,
+      "max_depth_m": 15.0,
+      "roi_shrink": 0.5,
+      "min_valid_samples": 12,
+      "mad_k": 3.5,
+      "max_disp_jump": 4.0,
+      "min_disparity_px": 0.5,
+      "min_fill_ratio": 0.25,
+      "subpixel": true
+    },
+    "tracking": {
+      "max_age_s": 0.5,
+      "min_hits": 2,
+      "gate_distance_m": 1.2,
+      "gate_iou": 0.1,
+      "position_smoothing": 0.6,
+      "velocity_smoothing": 0.4,
+      "max_speed_mps": 6.0,
+      "max_tracks": 32,
+      "measurement_std_m": 0.08
+    },
+    "selection": {
+      "max_range_m": 10.0,
+      "min_confidence": 0.45,
+      "hysteresis_ratio": 0.85,
+      "switch_stability_s": 0.35,
+      "confidence_weight": 1.0,
+      "relevance_weights": {},
+      "default_relevance": 1.0,
+      "min_dwell_s": 0.5
+    },
+    "occlusion": {
+      "enabled": true,
+      "margin_m": 0.15,
+      "ray_sample_step_px": 6,
+      "full_occlusion_ratio": 0.6,
+      "min_sample_disparity": 1.0,
+      "smoothing_s": 0.25
+    }
+  },
+  "geometry": {
+    "camera_mount": {
+      "height_m": 0.0,
+      "forward_offset_m": 0.0,
+      "lateral_offset_m": 0.0,
+      "pitch_deg": 0.0,
+      "yaw_deg": 0.0,
+      "roll_deg": 0.0,
+      "apply_to_listener": true
+    }
+  },
+  "audio": {
+    "device": null,
+    "sample_rate": 48000,
+    "block_size": 256,
+    "channels": 2,
+    "latency": null,
+    "dtype": "float32",
+    "exclusive": false,
+    "noise": {
+      "seed": 20260929,
+      "color": "white",
+      "gain_db": -18.0,
+      "drift_db": 0.0,
+      "drift_period_s": 20.0
+    },
+    "hrtf": {
+      "dataset": "data/hrtf/mit_kemar_normal_pinna.sofa",
+      "interpolation": "bilinear",
+      "table_azimuth_step_deg": 5.0,
+      "table_elevation_step_deg": 5.0,
+      "crossfade_ms": 20.0,
+      "max_taps": 576,
+      "ir_trim_threshold": 0.001,
+      "reference_distance_m": 1.0,
+      "near_field_m": 0.25,
+      "gain_db": 0.0
+    },
+    "spatial": {
+      "azimuth_smoothing_ms": 60.0,
+      "elevation_smoothing_ms": 80.0,
+      "distance_smoothing_ms": 90.0,
+      "gain_smoothing_ms": 50.0,
+      "switch_transition_ms": 120.0,
+      "switch_gain_dip_db": -6.0,
+      "min_smoothing_ms": 5.0,
+      "max_smoothing_ms": 400.0
+    },
+    "distance": {
+      "model": "inverse",
+      "reference_m": 1.0,
+      "min_gain_db": -40.0,
+      "max_gain_db": 6.0,
+      "air_absorption": true,
+      "air_cutoff_near_hz": 20000.0,
+      "air_cutoff_far_hz": 4500.0,
+      "air_absorption_range_m": 20.0,
+      "dynamic": false,
+      "dynamic_threshold_db": -24.0,
+      "dynamic_ratio": 2.0
+    },
+    "motion": {
+      "velocity_full_scale_mps": 2.5,
+      "brightness_range_db": 6.0,
+      "brightness_corner_hz": 3000.0,
+      "am_depth": 0.12,
+      "am_rate_approach_hz": 11.0,
+      "am_rate_idle_hz": 0.0,
+      "am_speed_floor_mps": 0.15,
+      "smoothing_s": 0.12
+    },
+    "occlusion": {
+      "enabled": true,
+      "open_cutoff_hz": 18000.0,
+      "closed_cutoff_hz": 900.0,
+      "max_attenuation_db": -15.0,
+      "resonance_hz": 500.0,
+      "resonance_db": 2.0,
+      "resonance_q": 0.9,
+      "smoothing_ms": 150.0
+    },
+    "reverb": {
+      "enabled": false,
+      "environment": "open",
+      "mix": 0.15,
+      "decay_s": 0.6,
+      "damping": 0.4,
+      "pre_delay_ms": 12.0,
+      "distance_attenuation": true
+    },
+    "limiter": {
+      "enabled": true,
+      "ceiling_db": -1.0,
+      "release_ms": 80.0
+    },
+    "grace": {
+      "prediction_s": 0.5,
+      "fade_out_s": 0.7,
+      "fade_in_s": 0.25,
+      "min_gain_db": -60.0,
+      "max_prediction_speed_mps": 6.0
+    },
+    "master_gain_db": 0.0,
+    "thread_priority": "high",
+    "record_path": null
+  },
+  "diagnostics": {
+    "enabled": true,
+    "print_hz": 1.0,
+    "window_s": 2.0,
+    "log_file": null,
+    "profile": true,
+    "json_path": null,
+    "assert_realtime": false
+  },
+  "simulation": {
+    "enabled": true,
+    "scene": "orbit",
+    "update_hz": 30.0,
+    "fixed_step": false,
+    "dropouts": {
+      "probability": 0.0,
+      "duration_s": 0.6,
+      "min_interval_s": 2.0,
+      "at_times_s": []
+    },
+    "noise_std_m": 0.0,
+    "depth_invalid_probability": 0.0,
+    "seed": 7,
+    "render_to_wav": null,
+    "render_duration_s": 10.0
+  },
+  "project_root": "."
+}

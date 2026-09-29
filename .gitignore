@@ -1,0 +1,34 @@
+# Generated and measured data. Never commit these.
+#
+# calibration.json  - stereo intrinsics and extrinsics, specific to one camera pair
+#                     at one resolution.  Committing it guarantees it is wrong for
+#                     whoever runs next, which is why the code refuses to guess
+#                     intrinsics and why this file is generated rather than shipped.
+# mount.json        - the camera -> ear-line transform for one physical rig.
+#
+# config/default.json is deliberately NOT ignored: it is the shipped set of
+# tunables, and it is the file a user edits.
+#
+# The HRTF dataset is large and separately licensed; fetch it per the README.
+
+config/calibration.json
+config/calibration.signature.json
+config/mount.json
+
+data/hrtf/*.sofa
+data/hrtf/*.sofa.gz
+
+# Outputs
+*.wav
+*.png
+bench*.json
+results*.json
+diagnostics.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/

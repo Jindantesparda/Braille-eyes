@@ -1,0 +1,60 @@
+{
+  "_comment": [
+    "Raspberry Pi 5 profile. Use with:  python run.py live --config config/pi5.json",
+    "",
+    "Derived from measurements, not guesses - see the 'Raspberry Pi notes' section",
+    "of the README. The short version: the audio is comfortably fine on any Pi, and",
+    "the frame rate is decided almost entirely by the stereo resolution.",
+    "",
+    "The single important change is camera.rectify.resize_scale: 0.5. Stereo",
+    "matching is O(pixels x disparities) and dominates the frame; halving the",
+    "resolution quarters the pixel count and halves the disparity range needed, so",
+    "the frame is about 5x cheaper. The depth window is UNCHANGED, because",
+    "Z_near = f*B/d_max and halving the resolution halves f as well - only angular",
+    "precision and field of view are given up.",
+    "",
+    "Measured on a 16-thread Zen 3 desktop, whole frame (rectify + detect + stereo",
+    "+ depth), all at a 0.30 m near limit:",
+    "",
+    "  640x480, 112 disparities :  21.7 ms  ->  46 fps  (about 9 fps on a Pi 5)",
+    "  320x240,  64 disparities :   4.6 ms  -> 220 fps  (about 44 fps on a Pi 5)",
+    "",
+    "The default configuration does not reach 20 fps on a Pi 5 at ANY plausible",
+    "scaling factor, even the most optimistic. Half resolution reaches it with a",
+    "2-3x margin. Verify on your own board with:",
+    "",
+    "    python run.py benchmark --fps-target 20"
+  ],
+
+  "camera": {
+    "rectify": {
+      "resize_scale": 0.5,
+      "_why": "the single biggest win; see the note above"
+    }
+  },
+
+  "vision": {
+    "disparity": {
+      "num_disparities": 64,
+      "_why": "matches the half-resolution focal length, preserving the depth window"
+    },
+    "detector": {
+      "backend": "motion",
+      "every_n_frames": 2,
+      "_why": "motion detection needs no model at all; every 2nd frame halves its cost and the tracker bridges the gap"
+    },
+    "tracking": {
+      "max_age_s": 0.4,
+      "_why": "slightly longer than the default, so a 2-frame detection interval cannot expire a track"
+    }
+  },
+
+  "audio": {
+    "block_size": 512,
+    "_why": "10.7 ms deadline instead of 5.3 ms, for a slower CPU and a non-real-time scheduler"
+  },
+
+  "diagnostics": {
+    "print_hz": 1.0
+  }
+}
