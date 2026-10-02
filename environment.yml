@@ -1,0 +1,59 @@
+# Conda environment for Sound Vision.
+#
+#     conda env create -f environment.yml
+#     conda activate soundvision
+#     python run.py check-hrtf
+#
+# Read the "Conda or apt?" section of the README before using this on a Raspberry
+# Pi: for the Pi, apt is the better choice, and this file is mainly for a
+# development machine. The reasons are in that section, and they are about both
+# the SIMD tuning of the OpenCV build and the size of the environment.
+#
+# Only conda-forge is used. Anaconda's default channels have licensing terms that
+# apply to commercial use, while conda-forge does not, and mixing the two is a
+# reliable way to get a solver conflict on this package set.
+name: soundvision
+
+channels:
+  - conda-forge
+  - nodefaults          # never fall back to defaults; see the note above
+
+dependencies:
+  # Pinned below 3.15 deliberately. The code itself needs only 3.9+ and runs on
+  # 3.14, but 3.15 is a release candidate on conda-forge at the time of writing,
+  # and the optional ultralytics dependency has no 3.15 builds.
+  - python=3.13
+
+  # Upstream. Pinned at the versions this was developed and measured against.
+  - numpy>=1.24
+  - scipy>=1.10
+
+  # The conda-forge 'opencv' package is a metapackage that brings in libopencv and
+  # py-opencv, which is what provides the 'cv2' module. Removing it and installing
+  # only py-opencv gives you bindings without the algorithms.
+  - opencv>=4.8
+
+  # Reads the SOFA HRTF dataset, which is an HDF5 file.
+  - h5py>=3.8
+
+  # PortAudio bindings. The conda-forge package is named python-sounddevice; the
+  # import name is 'sounddevice'. 'portaudio' is listed explicitly because it is a
+  # runtime library load, not a link-time dependency, so it does not always come in
+  # automatically and its absence shows up as an ImportError at run time.
+  - python-sounddevice>=0.4.6
+  - portaudio>=19.6
+
+  # Used by tools/install_pi.sh for the fallback path, and by run.py's WAV output.
+  - pip
+
+  # --- optional ----------------------------------------------------------- #
+  #
+  # The 'yolo' detector backend. Class-aware and accurate, but it pulls in
+  # PyTorch and is slow on a CPU; the dependency-free 'motion' detector is the
+  # default for that reason. Uncomment if you want it.
+  #
+  # - ultralytics>=8.0
+
+# Nothing is installed with pip. If you need a package that conda-forge does not
+# have, add a pip section here rather than pip-installing into the environment by
+# hand, so that the environment stays reproducible from this file.

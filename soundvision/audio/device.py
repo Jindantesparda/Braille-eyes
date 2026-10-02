@@ -118,6 +118,34 @@ def describe_devices(*, outputs_only: bool = True) -> str:
     return "\n".join(lines)
 
 
+#: Substrings that indicate a device worn on the ears. Used only to decide whether
+#: to warn; it never changes how anything is rendered.
+_EAR_HINTS = ("headphone", "headset", "earphone", "earbud", "buds", "iem", "in-ear")
+
+#: Set once the advisory has been printed, so a long run does not repeat it.
+_ear_advisory_shown = False
+
+
+def is_headphone_like(name: str) -> bool:
+    """Whether a device name suggests something worn on the ears."""
+    lowered = (name or "").lower()
+    return any(hint in lowered for hint in _EAR_HINTS)
+
+
+def describe_ear_advisory(name: str) -> str:
+    """The text to show when the output is probably not headphones.
+
+    One line, deliberately. Speakers are the right choice for the commonest thing
+    a developer wants from them - hearing whether anything is playing at all - and
+    a paragraph of caveat on every run is noise for that purpose. The detail lives
+    in the README; the status line carries ``audio.ears=speakers`` if it is wanted
+    at a glance.
+    """
+    return (f"NOTE: output is {name} - not headphones, so directions will be "
+            f"muffled. Fine for checking it plays; use headphones to judge "
+            f"spatialisation.")
+
+
 def resolve_device(spec: Optional[str], *, kind: str = "output") -> Optional[int]:
     """Turn a config device spec into a PortAudio device index.
 
@@ -347,12 +375,34 @@ class LiveOutput(_OutputBase):
             latency = estimate_output_latency_s(self._sd, self.device_index,
                                                self.block_size, self.config.sample_rate)
         self.diagnostics.gauge("audio.latency_ms", latency * 1e3)
-        self.diagnostics.note("audio.device", self._describe_active_device())
+        device_name = self._describe_active_device()
+        self.diagnostics.note("audio.device", device_name)
+
+        # Say so when the output cannot carry the spatial cues. Printing to
+        # speakers works, but the directions will be much weaker and the user
+        # would otherwise read that as the spatialisation being wrong.
+        global _ear_advisory_shown
+        if not _ear_advisory_shown and not is_headphone_like(device_name):
+            print()
+            print(describe_ear_advisory(device_name))
+            print()
+            _ear_advisory_shown = True
+            self.diagnostics.note("audio.ears", "speakers")
         self._apply_thread_priority()
 
     def _describe_active_device(self) -> str:
+        """Name the device sound is actually going to.
+
+        When no device was requested PortAudio uses the system default, and
+        reporting that as the string "default" tells the user nothing at all -
+        least of all whether it is the speakers or the headphones. The default is
+        resolvable, so resolve it.
+        """
+        index = self.device_index
         try:
-            dev = self._sd.query_devices(self.device_index)
+            if index is None:
+                index = self._sd.default.device[1]
+            dev = self._sd.query_devices(index)
             api = self._sd.query_hostapis(dev["hostapi"])["name"]
             return f"{dev['name'][:30]}({api})"
         except Exception:
@@ -556,6 +606,78 @@ class OfflineOutput(_OutputBase):
 # --------------------------------------------------------------------------- #
 # Live target-state pump for offline/headless use
 # --------------------------------------------------------------------------- #
+
+
+class NullOutput:
+    """Render the audio graph and discard the samples.
+
+    Exists so the system can be watched on a machine with no sound card at all.
+    Deliberately still renders rather than skipping audio: the pointer position,
+    the smoothing and the motion cues are all produced by the render, so a version
+    that skipped it would show every target as absent and teach the user nothing.
+
+    The pacing is wall-clock, matching what a real device would demand, so the
+    reported CPU load is the load the real thing would see.
+    """
+
+    def __init__(self, config, graph, diagnostics) -> None:
+        self.config = config
+        self.graph = graph
+        self.diagnostics = diagnostics
+        self.block_size = int(config.block_size)
+        self.channels = int(config.channels)
+        self.sample_rate = float(config.sample_rate)
+        self.block_period_s = self.block_size / self.sample_rate
+        self.blocks_rendered = 0
+        self.worst_block_ms = 0.0
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self.diagnostics.note("audio.device", "none (--no-audio) - samples discarded")
+        self._thread = threading.Thread(target=self._run, name="null-output",
+                                        daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        import time
+        block = np.zeros((self.block_size, self.channels), dtype=np.float32)
+        period_ms = self.block_period_s * 1e3
+        next_block = time.perf_counter()
+        while not self._stop_event.is_set():
+            started = time.perf_counter()
+            block.fill(0.0)
+            self.graph.render(block)
+            elapsed_ms = (time.perf_counter() - started) * 1e3
+            self.blocks_rendered += 1
+            self.worst_block_ms = max(self.worst_block_ms, elapsed_ms)
+            self.diagnostics.gauge("audio.latency_ms", 0.0)
+            self.diagnostics.gauge("audio.block_ms", elapsed_ms)
+            self.diagnostics.gauge("audio.cpu_load", elapsed_ms / period_ms)
+            self.diagnostics.gauge("audio.worst_ms", self.worst_block_ms)
+
+            next_block += self.block_period_s
+            delay = next_block - time.perf_counter()
+            if delay > 0:
+                self._stop_event.wait(delay)
+            else:
+                # Fell behind: resynchronise rather than accumulating a backlog.
+                next_block = time.perf_counter()
+
+    def check_healthy(self) -> None:
+        """Nothing to check: no device, so no xruns and no disconnects."""
+
+    def describe(self) -> str:
+        return (f"no output device; {self.blocks_rendered} blocks rendered, "
+                f"worst {self.worst_block_ms:.2f} ms")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
 
 
 class TargetPublisher:

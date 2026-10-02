@@ -246,7 +246,7 @@ def validate_calibration(config, *, show: bool = True,
     Returns a process exit code: 0 pass, 1 fail, 2 could not run.
     """
     cv2 = _import_cv2()
-    from .capture import StereoCameraPair
+    from .capture import open_stereo_camera
     from .synchronization import StereoPairer
 
     path = config.resolve(config.camera.calibration_file)
@@ -309,7 +309,7 @@ def validate_calibration(config, *, show: bool = True,
     # -- live measurement --------------------------------------------------- #
     print()
     print("Measuring epipolar alignment from live images...")
-    pair = StereoCameraPair(config.camera)
+    pair = open_stereo_camera(config.camera)
     pairer = StereoPairer(config.camera.sync)
     try:
         pair.start()
@@ -317,7 +317,7 @@ def validate_calibration(config, *, show: bool = True,
         print(f"ERROR: {exc}")
         return 2
 
-    for warning in rectifier.check_resolution(pair.left.width, pair.left.height):
+    for warning in rectifier.check_resolution(*pair.view_size):
         print(f"WARNING: {warning}")
 
     try:

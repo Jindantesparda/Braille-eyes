@@ -132,7 +132,7 @@ def calibrate_mount(config: Config, *, distance_m: float = 2.0,
     """
     cv2 = _import_cv2()
     from ..camera.calibration import load_calibration
-    from ..camera.capture import StereoCameraPair
+    from ..camera.capture import open_stereo_camera
     from ..camera.rectification import Rectifier
     from ..camera.synchronization import StereoPairer
     from ..geometry.camera_to_head import CameraToHead
@@ -174,7 +174,7 @@ def calibrate_mount(config: Config, *, distance_m: float = 2.0,
     print("3. Press SPACE to start measuring, or q to abort.")
     print()
 
-    pair = StereoCameraPair(config.camera)
+    pair = open_stereo_camera(config.camera)
     pairer = StereoPairer(config.camera.sync)
     try:
         pair.start()

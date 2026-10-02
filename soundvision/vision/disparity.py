@@ -215,8 +215,13 @@ class DisparityEngine:
 
     def describe(self) -> str:
         near, far = self.depth_range_m()
-        return (f"{self.config.algorithm} d=[{self.min_disparity_px},"
+        head = (f"{self.config.algorithm} d=[{self.min_disparity_px},"
                 f"{self.max_disparity_px}] block={self.config.block_size} "
-                f"depth {near:.2f}-{far:.2f} m, "
-                f"valid {self.stats.valid_ratio * 100:.0f}%, "
+                f"depth {near:.2f}-{far:.2f} m")
+        # Before the first frame the running statistics are still zero, and printing
+        # "valid 0%, 0.0 ms" reads as a broken matcher rather than as "not measured
+        # yet".  The startup banner is printed at exactly that point.
+        if self.stats.frames == 0:
+            return f"{head} (not measured yet)"
+        return (f"{head}, valid {self.stats.valid_ratio * 100:.0f}%, "
                 f"{self.stats.compute_ms:.1f} ms")

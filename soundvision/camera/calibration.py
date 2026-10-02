@@ -191,7 +191,15 @@ class StereoCalibration:
 
     @property
     def translation_vector(self) -> np.ndarray:
-        return np.array(self.translation, dtype=np.float64).reshape(3)
+        """The stereo translation as a (3, 1) column vector.
+
+        The shape is deliberate, not cosmetic.  cv2.stereoRectify on OpenCV 5
+        rejects a flat (3,) array with a confusing error from deep inside gemm
+        ("a_size.width == len"), while OpenCV 4 accepted it.  A (3, 1) column
+        vector is what both versions accept, and every consumer here - the norm in
+        validate(), the printout, stereoRectify - works with it.
+        """
+        return np.array(self.translation, dtype=np.float64).reshape(3, 1)
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -223,14 +231,36 @@ class StereoCalibration:
             "baseline_m": float(stereo["baseline_m"]),
         }
         for key in ("rectification_left", "rectification_right", "projection_left",
-                    "projection_right", "disparity_to_depth"):
+                    "projection_right", "disparity_to_depth",
+                    "rectified_fx", "rectified_cx", "rectified_cy"):
             if key in stereo:
                 payload[key] = stereo[key]
-        for key in ("rectified_fx", "rectified_cx", "rectified_cy", "left_rms_px",
-                    "right_rms_px", "stereo_rms_px", "per_view_errors_px",
-                    "views_used", "warnings", "created_utc", "board_squares_x",
-                    "board_squares_y", "board_square_size_m", "version",
-                    "image_width", "image_height"):
+
+        # The writer groups these into nested sections, but this loader read them
+        # from the top level - so every quality metric and the board geometry were
+        # silently discarded on load.  The visible symptom was a calibration that
+        # reported "stereo RMS 0.000 px over 0 views" no matter how good the solve
+        # was, which also disabled the high-reprojection-error warning in
+        # validate(), since that compares stereo_rms_px against a threshold.  Both
+        # spellings are accepted so existing files keep loading.
+        quality = data.get("quality") or {}
+        for key in ("left_rms_px", "right_rms_px", "stereo_rms_px",
+                    "per_view_errors_px", "views_used", "warnings"):
+            if key in quality:
+                payload[key] = quality[key]
+            elif key in data:
+                payload[key] = data[key]
+
+        board = data.get("board") or {}
+        for short, field in (("squares_x", "board_squares_x"),
+                             ("squares_y", "board_squares_y"),
+                             ("square_size_m", "board_square_size_m")):
+            if short in board:
+                payload[field] = board[short]
+            elif field in data:
+                payload[field] = data[field]
+
+        for key in ("created_utc", "version", "image_width", "image_height"):
             if key in data:
                 payload[key] = data[key]
         return cls(**payload)
@@ -434,27 +464,107 @@ class CalibrationSession:
         points *= self.square_size_m
         return points
 
-    def find_corners(self, gray: np.ndarray) -> Optional[np.ndarray]:
+    def find_corners(self, gray: np.ndarray,
+                     thorough: bool = True) -> Optional[np.ndarray]:
+        """Locate the board.
+
+        With ``thorough=True``, progressively more tolerant detectors are tried.
+        That is what a capture needs, because an undetected board and an absent
+        board look identical to the user, who presses SPACE and sees nothing
+        happen.  The classic detector is tried first, then once more without
+        FAST_CHECK - that flag rejects images using a cheap early test which
+        occasionally rejects a board that would otherwise be found.  Finally the
+        sector-based detector, which is markedly more tolerant of blur and low
+        contrast.  That matters for this hardware specifically: these stereo
+        modules are fixed focus, so the board is often soft at the distance needed
+        to fill the frame.
+
+        With ``thorough=False`` only the cheapest pass runs.  This exists because
+        the full sequence is far too slow to run on every frame: measured at about
+        70 ms for the first pass and 36 ms for the last, on each of two views, so a
+        preview that runs all three whenever the board is *not* found drops to
+        roughly 3 fps.  That reads as a frozen window and makes the board
+        impossible to aim.  The preview only needs to know where the board is; the
+        capture needs to be certain of it.
+        """
         cv2 = _import_cv2()
         pattern = (self.squares_x, self.squares_y)
+
         flags = (cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE
                  | cv2.CALIB_CB_FAST_CHECK)
         ok, corners = cv2.findChessboardCorners(gray, pattern, flags)
+
+        if ok and not thorough:
+            if self._criteria is None:
+                self._criteria = (cv2.TERM_CRITERIA_EPS
+                                  + cv2.TERM_CRITERIA_MAX_ITER, 30, 1e-3)
+            refined = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1),
+                                       self._criteria)
+            return np.asarray(refined, dtype=np.float32).reshape(-1, 1, 2)
+
+        if not ok:
+            flags = (cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE)
+            ok, corners = cv2.findChessboardCorners(gray, pattern, flags)
+
+        if not ok:
+            sector = getattr(cv2, "findChessboardCornersSB", None)
+            if sector is not None:
+                sb_flags = 0
+                for name in ("CALIB_CB_EXHAUSTIVE", "CALIB_CB_ACCURACY"):
+                    sb_flags |= getattr(cv2, name, 0)
+                try:
+                    ok, corners = sector(gray, pattern, sb_flags)
+                except cv2.error:
+                    ok, corners = False, None
+                if ok:
+                    # The sector detector already refines to subpixel accuracy, so
+                    # cornerSubPix is skipped - running it over this output makes it
+                    # worse.  But it returns (N, 2) while the classic detector
+                    # returns (N, 1, 2), and every caller indexes [:, 0, 0]:
+                    # drawChessboardCorners, the coverage estimate, and the
+                    # calibration itself.  Normalise here so the shape is part of
+                    # this method's contract rather than something each caller has
+                    # to know about.
+                    return np.asarray(corners, dtype=np.float32).reshape(-1, 1, 2)
+
         if not ok:
             return None
         if self._criteria is None:
             self._criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 1e-3)
-        return cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1), self._criteria)
+        refined = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1), self._criteria)
+        # OpenCV 5 changed findChessboardCorners to return (N, 2) where OpenCV 4
+        # returned (N, 1, 2).  Every caller here indexes [:, 0, 0] - the coverage
+        # estimate and the session's own bookkeeping - so on OpenCV 5 a *successful*
+        # detection raised IndexError.  Normalising to the historical shape makes
+        # this method's contract the same on both, which is what the callers were
+        # written against.  Both shapes are accepted by drawChessboardCorners and
+        # cornerSubPix on OpenCV 5, so nothing downstream depends on (N, 2).
+        return np.asarray(refined, dtype=np.float32).reshape(-1, 1, 2)
 
     # -- session ------------------------------------------------------------ #
 
     def run(self) -> Optional[StereoCalibration]:
         """Run the interactive session.  Returns ``None`` if it was aborted."""
         cv2 = _import_cv2()
-        from .capture import StereoCameraPair
+        from .capture import gui_available, open_stereo_camera
         from .synchronization import StereoPairer
 
-        pair = StereoCameraPair(self.cfg.camera)
+        # Calibration is interactive by nature: you aim at the board and watch the
+        # corners light up. Without a display there is nothing to aim with, so say
+        # that plainly rather than failing on the first imshow deep in the loop.
+        if not gui_available(cv2):
+            print()
+            print("This OpenCV build cannot open windows "
+                  "(opencv-python-headless), so the calibration preview has")
+            print("nowhere to appear. Calibrate on a machine with a display, or")
+            print("install the GUI build of OpenCV.")
+            print()
+            return None
+
+        # Through the factory, so a single-device stereo module works here too.
+        # Calibration is a prerequisite for `live`, so building the wrong capture
+        # object here would fail before anything else could be tried.
+        pair = open_stereo_camera(self.cfg.camera)
         pairer = StereoPairer(self.cfg.camera.sync)
 
         print("=" * 74)
@@ -478,6 +588,15 @@ class CalibrationSession:
         image_points_right: List[np.ndarray] = []
         coverage: List[Tuple[float, float]] = []
 
+        # Board-search throttle. Searching for a board that is not there costs
+        # about 50 ms per view against 2 ms when it is found, and the search runs
+        # inline with the display - so aiming, which is precisely when no board is
+        # being found, is when the preview would stutter worst. The countdown
+        # spreads those costly attempts over several frames; the video itself is
+        # never held back, only the overlay updates from the cached result.
+        frames_until_detect = 0
+        last_found: Tuple[Optional[np.ndarray], Optional[np.ndarray]] = (None, None)
+
         try:
             pair.start()
             for warning in pair.check_resolutions():
@@ -496,8 +615,19 @@ class CalibrationSession:
 
                 left_gray = cv2.cvtColor(stereo.left.image, cv2.COLOR_BGR2GRAY)
                 right_gray = cv2.cvtColor(stereo.right.image, cv2.COLOR_BGR2GRAY)
-                found_left = self.find_corners(left_gray)
-                found_right = self.find_corners(right_gray)
+                # Cheap pass for the overlay only. The full sequence is far too
+                # slow for every frame - see find_corners.
+                if frames_until_detect <= 0:
+                    found_left = self.find_corners(left_gray, thorough=False)
+                    found_right = self.find_corners(right_gray, thorough=False)
+                    last_found = (found_left, found_right)
+                    both = found_left is not None and found_right is not None
+                    # Cheap when it succeeds, so keep it live; expensive when it
+                    # fails, so back off. Either way the video keeps flowing.
+                    frames_until_detect = 1 if both else 4
+                else:
+                    frames_until_detect -= 1
+                    found_left, found_right = last_found
 
                 display_left = stereo.left.image.copy()
                 display_right = stereo.right.image.copy()
@@ -531,6 +661,17 @@ class CalibrationSession:
                     coverage.clear()
                     print("reset")
                 elif key == ord(" ") and board_ok:
+                    # Re-detect thoroughly now that a capture is really being made.
+                    # The preview deliberately used only the cheap pass, so this is
+                    # where the extra tolerance gets spent - where it matters, and
+                    # once per SPACE rather than thirty times a second.
+                    sure_left = self.find_corners(left_gray)
+                    sure_right = self.find_corners(right_gray)
+                    if sure_left is None or sure_right is None:
+                        print("  board lost between the preview and the capture - "
+                              "hold it still and try again")
+                        continue
+                    found_left, found_right = sure_left, sure_right
                     object_points.append(self.board_object_points())
                     image_points_left.append(found_left)
                     image_points_right.append(found_right)
@@ -553,7 +694,7 @@ class CalibrationSession:
         self._report_progress(coverage)
         print("\nsolving...")
         return self.solve(object_points, image_points_left, image_points_right,
-                          pair.left.width, pair.left.height)
+                          *pair.view_size)
 
     def _report_progress(self, coverage: Sequence[Tuple[float, float]]) -> None:
         """Report how well the captured views cover the image.

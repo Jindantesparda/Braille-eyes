@@ -184,6 +184,32 @@ class _Reporter(threading.Thread):
 # --------------------------------------------------------------------------- #
 
 
+def _publish_static_target(graph) -> None:
+    """Publish a stationary target straight ahead.
+
+    Stage 1 has no vision, but the graph is silent while the slot holds no valid
+    target - correct for the live system, where silence means "no object", and
+    wrong here, where it made the simplest sound test in the project produce
+    nothing at all. The pointer then genuinely has something to point at.
+    """
+    import time as _time
+
+    import numpy as _np
+
+    from soundvision.core.target_state import SourceKind, TargetState
+
+    graph.slot.publish(TargetState(
+        timestamp=_time.monotonic(),
+        valid=True,
+        position=_np.array([0.0, 0.0, 1.0]),
+        velocity=_np.zeros(3),
+        confidence=1.0,
+        track_id=0,
+        class_name="noise",
+        source=SourceKind.SIMULATION,
+    ))
+
+
 def cmd_noise(args) -> int:
     """Play the single continuous white-noise source, with no spatialization."""
     cfg = _load(args)
@@ -206,6 +232,7 @@ def cmd_noise(args) -> int:
     print("The source is created once and never restarted. Press Ctrl+C to stop.")
 
     if args.render_to_wav:
+        _publish_static_target(graph)
         out = OfflineOutput(cfg.audio, graph, diag, args.render_to_wav,
                             args.duration, realtime=False)
         with _sigint_as_exception(), _Reporter(diag) as reporter:
@@ -215,6 +242,7 @@ def cmd_noise(args) -> int:
         return 0
 
     output = LiveOutput(cfg.audio, graph, diag)
+    _publish_static_target(graph)
     try:
         with _sigint_as_exception():
             output.start()
@@ -224,9 +252,16 @@ def cmd_noise(args) -> int:
             reporter.start()
             try:
                 deadline = time.perf_counter() + args.duration
+                next_publish = 0.0
                 while time.perf_counter() < deadline:
                     time.sleep(0.1)
                     output.check_healthy()
+                    # Re-publish periodically: the state carries an age, and the
+                    # source fades a target that has gone stale.
+                    now = time.perf_counter()
+                    if now >= next_publish:
+                        _publish_static_target(graph)
+                        next_publish = now + 0.05
             except KeyboardInterrupt:
                 pass
             finally:
@@ -715,7 +750,8 @@ def cmd_live(args) -> int:
     from soundvision.runtime import run_live
     cfg = _load(args)
     return run_live(cfg, duration_s=args.duration, render_to_wav=args.render_to_wav,
-                    show=not args.no_show, verbose=args.verbose)
+                    show=not args.no_show, verbose=args.verbose,
+                    realtime=args.realtime, no_audio=args.no_audio)
 
 
 def cmd_benchmark(args) -> int:
@@ -874,6 +910,10 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.add_argument("--no-show", action="store_true",
                    help="do not open the OpenCV debug window")
+    p.add_argument("--no-audio", action="store_true",
+                   help="run with no sound card: the audio graph still renders so "
+                        "the pointer tracks and the numbers are real, but the "
+                        "samples are discarded")
     p.set_defaults(func=cmd_live)
 
     p = sub.add_parser("benchmark", help="measure the CPU and latency budget")

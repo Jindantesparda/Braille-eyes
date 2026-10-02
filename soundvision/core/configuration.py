@@ -111,6 +111,33 @@ class CameraConfig:
 
     left_index: int = 0
     right_index: int = 1
+    #: How the two views are obtained.
+    #:
+    #:   "dual"         two capture devices, ``left_index`` and ``right_index``
+    #:   "side-by-side" ONE device (``device_index``) whose frame holds both
+    #:                  views, left half and right half
+    #:   "top-bottom"   ONE device whose frame holds both views, upper and lower
+    #:
+    #: The single-device layouts are the common case for a stereo module on one
+    #: board.  They also give a genuine hardware-synchronised pair, because both
+    #: views come from one readout.
+    layout: str = "dual"
+    #: Device used by the single-device layouts; ignored when layout is "dual".
+    device_index: int = 0
+    #: Where the split falls, as a fraction of the frame.  0.5 is exactly the
+    #: middle; other values suit a module with dead space between the sensors.
+    split_fraction: float = 0.5
+    #: Pixels discarded from the inner edge of each view, for a module whose two
+    #: sensors are not adjacent and so has a band of dead pixels down the middle
+    #: of the frame.  Left in place, that band would be matched against real
+    #: texture by the disparity search and reported as a confident, wrong depth
+    #: along one edge - a phantom obstacle in an assistive device.
+    inner_margin_px: int = 0
+    #: Exchange the two views.  Necessary when the module is mounted the other way
+    #: up, and worth checking deliberately: getting it wrong mirrors the whole
+    #: sound field left-for-right, which is worse than no spatialisation at all
+    #: because it is confidently wrong.
+    swap_eyes: bool = False
     width: int = 640
     height: int = 480
     fps: float = 30.0
@@ -129,8 +156,26 @@ class CameraConfig:
     max_frame_age_s: float = 0.25
 
     def validate(self) -> None:
-        _require(self.left_index != self.right_index or self.left_index < 0,
-                 "camera.left_index and camera.right_index must differ")
+        _require(self.layout in ("dual", "side-by-side", "top-bottom"),
+                 f"camera.layout must be dual|side-by-side|top-bottom, "
+                 f"got {self.layout!r}")
+        if self.layout == "dual":
+            _require(self.left_index != self.right_index or self.left_index < 0,
+                     "camera.left_index and camera.right_index must differ")
+        else:
+            # The split must leave at least a pixel on each side, or one view comes
+            # back empty and the failure surfaces much later, in the depth stage.
+            _require(0.05 <= self.split_fraction <= 0.95,
+                     f"camera.split_fraction must be within 0.05..0.95 for layout "
+                     f"{self.layout!r}, got {self.split_fraction}")
+            _require(self.device_index >= 0, "camera.device_index must be >= 0")
+            _require(self.inner_margin_px >= 0,
+                     "camera.inner_margin_px must be >= 0")
+            # Each view must survive the margin: half the frame, less the margin.
+            half = (self.width if self.layout == "side-by-side" else self.height)
+            _require(self.inner_margin_px < half,
+                     f"camera.inner_margin_px ({self.inner_margin_px}) would leave "
+                     f"no pixels in a {half}px view")
         _require(self.width > 0 and self.height > 0, "camera resolution must be positive")
         _require(self.fps > 0.0, "camera.fps must be > 0")
         _require(self.max_frame_age_s > 0.0, "camera.max_frame_age_s must be > 0")

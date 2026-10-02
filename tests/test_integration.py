@@ -479,10 +479,39 @@ def test_frame_rate_analysis_reports_every_field_it_claims():
         assert abs(entry["fps_at_target_cpu"] - entry["fps_here"] / 5.0) < 0.2, entry
         assert entry["meets_target"] == (entry["fps_at_target_cpu"] >= 20)
 
-    # The default configuration must be represented, since it is the one a user
-    # actually gets if they change nothing.
+    # The configured resolution must be represented, and it must be the first row:
+    # it is the one a user actually gets if they change nothing, so the table has
+    # to lead with it rather than with an idealised full-resolution frame.
     labels = [e["label"] for e in result["configurations"]]
-    assert any("default" in label for label in labels), labels
+    assert any("as configured" in label for label in labels), labels
+    assert "as configured" in labels[0], labels
+    assert "measured_on_target" in result
+
+    # The scaling must be reported, and be identity exactly when this machine is
+    # the deployment architecture - otherwise a real measurement on the target gets
+    # divided by an assumed factor and reads as a failure.
+    assert result["cpu_scale_assumed"] == 5.0
+    assert result["measured_on_target"] is False
+
+
+def test_the_configured_row_uses_the_rectified_resolution():
+    """The first row must describe the size the pipeline really processes.
+
+    camera.width is the captured size; the rectifier scales it afterwards, and that
+    scaled size is what every vision stage sees. Benchmarking the captured size and
+    labelling it "as configured" measures something the system never runs.
+    """
+    if not _cv2_or_none():
+        return
+    from soundvision.benchmark import benchmark_frame_rate
+
+    config = _config()
+    config.camera.rectify.resize_scale = 0.5
+    result = benchmark_frame_rate(config, target_fps=20, verbose=False)
+    first = result["configurations"][0]
+    expected_w = int(config.camera.width * 0.5)
+    assert first["resolution"][0] <= expected_w + 2, first
+    assert first["resolution"][0] < config.camera.width, first
 
 
 def test_lower_resolution_is_measurably_cheaper():
@@ -494,8 +523,10 @@ def test_lower_resolution_is_measurably_cheaper():
     config = _config()
     result = benchmark_frame_rate(config, target_fps=20, verbose=False)
     by_label = {e["label"]: e for e in result["configurations"]}
-    default = next(e for e in result["configurations"] if "default" in e["label"])
-    half = by_entry = by_label.get("half resolution")
+    # The first row is the configured resolution; with the default config that is
+    # resize_scale 1.0, so "half resolution" is a genuine reduction from it.
+    default = result["configurations"][0]
+    half = by_label.get("half resolution")
     if half is None:
         return
     assert half["mean_ms"] < default["mean_ms"], (
@@ -505,7 +536,6 @@ def test_lower_resolution_is_measurably_cheaper():
     assert half["mean_ms"] < 0.5 * default["mean_ms"], (
         f"halving the resolution only saved "
         f"{100 * (1 - half['mean_ms'] / default['mean_ms']):.0f}%")
-    del by_entry
 
 
 def test_pointer_stays_accurate_when_vision_slows_down():

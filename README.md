@@ -25,6 +25,7 @@ sound per object.
 - [Design decisions worth knowing](#design-decisions-worth-knowing)
 - [Performance](#performance)
 - [Installing on a Raspberry Pi](#installing-on-a-raspberry-pi)
+- [Camera layouts](#camera-layouts-two-devices-or-one-frame-with-both-views)
 - [Raspberry Pi notes](#raspberry-pi-notes)
 - [Troubleshooting](#troubleshooting)
 - [Testing](#testing)
@@ -502,9 +503,39 @@ If a package is ever missing from your repos, the script falls back to a virtual
 environment with `--system-site-packages`, so the apt libraries stay visible and pip
 only fills the gaps.
 
-**Requirements:** 64-bit Raspberry Pi OS (Bookworm or newer), Python 3.9+ (Bookworm
-ships 3.11, Trixie 3.13), and 2 GB of RAM or more. Use the 64-bit image — the 32-bit
-userland cannot address enough memory for the vision buffers.
+**Requirements:** 64-bit **Raspberry Pi OS Lite** (Bookworm or newer), Python 3.9+
+(Bookworm ships 3.11, Trixie 3.13), and 2 GB of RAM or more. Use the 64-bit Lite
+image — see [Which image](#which-image-lite-or-desktop) for why, and note that the
+32-bit userland cannot address enough memory for the vision buffers.
+
+### Conda or apt?
+
+There are three ways to install this, and they are not equivalent. Pick by machine:
+
+| Machine | Use | Why |
+|---|---|---|
+| Raspberry Pi | `tools/install_pi.sh` (apt) | 25 packages, NEON-tuned OpenCV, no Qt |
+| Dev machine with conda | `environment.yml` | convenient and reproducible, but heavy |
+| Anything else | `pip install -r requirements.txt` | plain |
+
+```bash
+# conda
+conda env create -f environment.yml
+conda activate soundvision
+```
+
+The conda environment is verified to solve, and it resolves to **141 packages** —
+because conda-forge's `opencv` is built with Qt6, ffmpeg, OpenVINO and OpenEXR
+alongside MKL, cairo, pango and librsvg. On a development machine that is merely
+large and gives you a full GUI OpenCV, which is what the `explore` control panel
+needs. On a Raspberry Pi with 2 GB of RAM and an SD card it is the wrong trade: the
+apt `python3-opencv` is a lean build without the Qt and DNN backends, compiled for
+the Pi's own NEON units, and it arrives in about a fifth of the space.
+
+So: **apt on the Pi, conda on the desktop.** Both are supported and both run the same
+code; only the packaging differs. If you do use conda on a Pi, use
+[Miniforge](https://github.com/conda-forge/miniforge) — it defaults to conda-forge and
+avoids Anaconda's channel licensing terms.
 
 ### Does the Pi need to be online?
 
@@ -568,17 +599,51 @@ dragging by mouse needs a screen.
 Audio plays on the device attached to the **Pi**, not on the machine you are SSH'd
 in from. Plug the headphones into the Pi itself — its 3.5 mm jack or a USB adapter.
 
-If nothing is audible, the default sink is probably HDMI. On Bookworm:
+### Which image: Lite or Desktop
+
+**Use Raspberry Pi OS Lite (64-bit).** It is the headless variant — no desktop, just
+the command line — which is exactly what this system wants, and it brings a real
+advantage beyond saving RAM: **Lite has no sound server.** PortAudio talks straight
+to ALSA, so audio goes to the hardware without PipeWire or PulseAudio in the way.
+Fewer layers means lower and more predictable latency, and no sound server to fight
+over the device.
+
+The Desktop image also works, but its PipeWire stack sits between PortAudio and the
+hardware, adds latency variance, and costs several hundred MB of RAM that a 2 GB
+board can use better.
+
+Do **not** use NOOBS. It is officially deprecated and discontinued, replaced by
+[Raspberry Pi Imager](https://www.raspberrypi.com/software/) — and more decisively
+for a headless setup, NOOBS is an on-device installer that boots into a menu needing
+a monitor and keyboard. It has no way to preconfigure SSH or networking, so it
+cannot produce the headless system you want. Raspberry Pi Imager can: press the
+settings gear before writing the card and set hostname, user, password, Wi-Fi and
+*Enable SSH* there.
+
+### Choosing the output, with no sound server
+
+Lite has no system-wide "default sink" — the output is chosen per run:
 
 ```bash
-python3 run.py devices                      # see what is there
-python3 run.py explore --device "Headphones" --no-ui --motion circle
+python3 run.py devices                                  # what ALSA exposes
+python3 run.py explore --no-ui --motion circle         --device "bcm2835 Headphones"                   # 3.5 mm jack
+python3 run.py explore --no-ui --motion circle --device "USB"   # USB adapter
 ```
 
 `--device` accepts a name or any substring, which is more reliable than an index —
-PortAudio indices shift between runs. To force the analogue jack as the system
-default, `sudo raspi-config` → *System Options* → *Audio* → *Headphones*, or with
-PipeWire, `wpctl status` to find the sink and `wpctl set-default <id>`.
+PortAudio indices shift between runs.
+
+Test the hardware independently of this project, so you can tell an audio problem
+from a program problem:
+
+```bash
+speaker-test -c 2 -t sine -D plughw:0,0     # is anything coming out at all?
+aplay -l                                    # which cards exist
+alsamixer                                   # unmute, and set the level
+```
+
+If the jack is silent, check that `/boot/firmware/config.txt` contains
+`dtparam=audio=on`, then reboot.
 
 ### Low latency
 
@@ -746,6 +811,58 @@ everything else. If frames arrive late, the pairer discards them rather than pai
 them with a mismatched partner, so the effective rate drops rather than the depth
 becoming wrong.
 
+### Camera layouts: two devices, or one frame with both views
+
+A stereo module on a single board usually does **not** appear as two cameras. It
+appears as one device whose frames contain both views, split down the middle. That
+is the `side-by-side` layout, and it is selected in the config:
+
+```json
+"camera": {
+  "layout": "side-by-side",     // or "top-bottom", or "dual" (the default)
+  "device_index": 0,            // which device carries the combined frame
+  "swap_eyes": false,
+  "width": 640, "height": 480   // PER VIEW
+}
+```
+
+`config/stereo-single.json` is a working profile for this. `"dual"` — two separate
+devices at `left_index`/`right_index` — remains the default and is unchanged.
+
+**`width` and `height` stay the per-view size.** For a side-by-side layout the code
+asks the driver for twice the width, so 640x480 means a 1280x480 frame. Keeping the
+config in per-view terms means calibration, rectification and the depth maths are
+identical between the two layouts.
+
+**Two things improve in this layout.** The views come out of one readout, so they are
+simultaneous by construction: `dt_s` is exactly zero and the pair is genuinely
+hardware-synchronised, rather than two USB cameras matched by timestamp. And there is
+no inter-camera trigger skew to correct for.
+
+**Two things need checking, and neither is visible in the image:**
+
+- **`swap_eyes`.** Getting left and right backwards mirrors the whole sound field —
+  someone on your right is announced on your left. Decide it by what you *hear*,
+  not by which half of the frame looks like "the left camera": the mounting
+  orientation decides it, and that is not in the picture.
+- **The requested frame size.** A driver that silently falls back to another
+  resolution makes the depth quietly wrong, because intrinsics are
+  resolution-specific. `check_resolutions()` warns at startup; the warnings are
+  worth reading.
+
+**A module that stretches one sensor across a wider frame is not a stereo pair**,
+and no setting makes it one. `python tools/probe_camera.py` tells the two cases
+apart: it checks that one half is the other half *shifted horizontally*, which is
+what makes a pair a pair, rather than just checking for a seam down the middle. On
+a module that only stretches, upscaling a narrow capture to the wide size reproduces
+the wide capture almost exactly — the probe reports that directly.
+
+**If your sensors have dead pixels between them**, use `inner_margin_px` rather than
+moving `split_fraction`. A single cut point cannot exclude a band — it must land
+inside one view or the other — and a flat band left in place gets matched against
+real texture by the disparity search, which reports a confident, wrong depth along
+that edge.
+
 ### What is not proven here
 
 The Pi 5 figures are an extrapolation from one desktop measurement with a stated
@@ -841,13 +958,20 @@ tools/
   measure_memory.py   peak resident set, for sizing against a board's RAM
   install_pi.sh       one-shot Raspberry Pi OS setup (apt, not pip)
 tests/
-  test_manual.py      the no-hardware spatial audio test bench
-  run_tests.py   dependency-free runner
+  run_tests.py   dependency-free runner (or use pytest)
+  test_core.py       conventions, configuration, seqlocks
+  test_audio.py      the pointer's invariants
+  test_vision.py     depth, tracking, selection, scenarios
+  test_manual.py     the no-hardware spatial audio test bench
+  test_integration.py end-to-end, including the frame-rate analysis
 config/
   default.json   every tunable
+  pi5.json       Raspberry Pi 5 profile
   calibration.json   measured data (generated, not committed)
 data/hrtf/       SOFA dataset (download, not committed)
-run.py           command-line entry point
+run.py               command-line entry point
+requirements.txt     pip dependencies
+environment.yml      conda environment (development machines)
 ```
 
 The dependency arrows point one way: `core` depends on nothing, `geometry` and

@@ -36,7 +36,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from .camera.capture import StereoCameraPair
+from .camera.capture import gui_available, open_stereo_camera
 from .camera.rectification import Rectifier
 from .camera.synchronization import StereoPairer
 from .core.configuration import Config, ConfigError
@@ -89,7 +89,9 @@ class VisionPipeline:
         self.slot = slot
 
         # -- camera --------------------------------------------------------- #
-        self.cameras = StereoCameraPair(config.camera)
+        # Two devices, or one device carrying both views - the factory picks
+        # from camera.layout, and both satisfy the same interface.
+        self.cameras = open_stereo_camera(config.camera)
         self.pairer = StereoPairer(config.camera.sync)
         self.rectifier: Optional[Rectifier] = None
 
@@ -395,9 +397,10 @@ class VisionPipeline:
 
 def run_live(config: Config, *, duration_s: float = 20.0,
              render_to_wav: Optional[str] = None, show: bool = True,
-             verbose: bool = False) -> int:
+             verbose: bool = False, realtime: bool = False,
+             no_audio: bool = False) -> int:
     """Run the complete system: cameras -> vision -> spatial audio."""
-    from .audio.device import LiveOutput, OfflineOutput
+    from .audio.device import LiveOutput, NullOutput, OfflineOutput
     from .audio.mixer import AudioGraph
 
     diag = Diagnostics(config.diagnostics)
@@ -411,9 +414,10 @@ def run_live(config: Config, *, duration_s: float = 20.0,
     print("=" * 74)
     print("Sound Vision - live")
     print("=" * 74)
-    print(f"cameras     : left idx{config.camera.left_index}, "
-          f"right idx{config.camera.right_index}, "
-          f"{config.camera.width}x{config.camera.height} @ {config.camera.fps:.0f} fps")
+    # Ask the capture object, which knows whether these are two devices or one
+    # device carrying both views.  Hardcoding left_index/right_index here reported
+    # the wrong layout for a single-device stereo module.
+    print(f"cameras     : {pipeline.cameras.describe().splitlines()[0]}")
     print(f"calibration : {config.resolve(config.camera.calibration_file)}")
     try:
         pipeline.setup()
@@ -440,10 +444,19 @@ def run_live(config: Config, *, duration_s: float = 20.0,
     try:
         if render_to_wav:
             out = OfflineOutput(config.audio, audio, diag, render_to_wav, duration_s)
-            # Offline mode cannot drive real cameras meaningfully; say so rather
-            # than producing a file that looks like a measurement.
-            print("\nNOTE: --render-to-wav with `live` writes audio, but the "
-                  "cameras still drive it in real time.")
+            # Pacing matters more than it looks. The loop below renders one block
+            # per iteration, and run flat out it finishes several seconds of audio
+            # in a fraction of a second - so the vision thread never publishes a
+            # target and the file comes out silent. That is easy to mistake for the
+            # live audio being broken.
+            if realtime:
+                print("\nNOTE: --render-to-wav --realtime runs the cameras in real "
+                      "time and writes the audio they produce.")
+            else:
+                print("\nNOTE: --render-to-wav without --realtime renders as fast as "
+                      "it can, so the cameras cannot keep up and the result is "
+                      "silence. Add --realtime for a real measurement.")
+            block_seconds = config.audio.block_size / float(config.audio.sample_rate)
             out.start()
             pipeline.start()
             vision_started = True
@@ -455,20 +468,35 @@ def run_live(config: Config, *, duration_s: float = 20.0,
                 wav.setnchannels(config.audio.channels)
                 wav.setsampwidth(2)
                 wav.setframerate(config.audio.sample_rate)
+                next_block_time = time.perf_counter()
                 for _ in range(n_blocks):
                     t0 = time.perf_counter()
                     block.fill(0.0)
                     audio.render(block)
                     out._record_block(time.perf_counter() - t0)
+                    if realtime:
+                        # Pace to the block duration so the capture and vision
+                        # threads run alongside rather than after.
+                        next_block_time += block_seconds
+                        delay = next_block_time - time.perf_counter()
+                        if delay > 0:
+                            time.sleep(delay)
+                        else:
+                            next_block_time = time.perf_counter()
                     wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
             print(f"Wrote {render_to_wav}")
             return 0
 
-        output = LiveOutput(config.audio, audio, diag)
+        if no_audio:
+            print("NOTE: --no-audio - no output device is opened. The graph still "
+                  "renders\n      at the real block rate, so the pointer tracks and "
+                  "the numbers are real,\n      but nothing is audible.")
+        output = (NullOutput(config.audio, audio, diag) if no_audio
+                  else LiveOutput(config.audio, audio, diag))
         output.start()
         print(f"Opened: {diag._strings.get('audio.device', 'default')} "
               f"(latency ~{diag.gauge_value('audio.latency_ms'):.1f} ms)\n")
-        reporter = _start_reporter(diag, pipeline)
+        reporter = _start_reporter(diag, pipeline, audio)
         pipeline.start()
         vision_started = True
 
@@ -480,7 +508,15 @@ def run_live(config: Config, *, duration_s: float = 20.0,
             output.check_healthy()
 
             if show:
-                _show_debug_window(pipeline, cv2_module())
+                cv2 = cv2_module()
+                if not gui_available(cv2):
+                    # Say so once, then stop asking - the run continues fine.
+                    print()
+                    print(GUI_UNAVAILABLE_MESSAGE)
+                    print()
+                    show = False
+                else:
+                    _show_debug_window(pipeline, cv2)
     except KeyboardInterrupt:
         pass
     finally:
@@ -521,8 +557,13 @@ def cv2_module():
     return cv2
 
 
-def _start_reporter(diag: Diagnostics, pipeline: VisionPipeline):
-    """Console status line on its own thread (never in an audio callback)."""
+def _start_reporter(diag: Diagnostics, pipeline: VisionPipeline, audio=None):
+    """Console status line on its own thread (never in an audio callback).
+
+    ``audio`` is optional and only read for the pointer position, which is the
+    field that says whether the system is tracking anything and where it thinks
+    the sound should come from.
+    """
     class _Reporter(threading.Thread):
         def __init__(self) -> None:
             super().__init__(name="reporter", daemon=True)
@@ -534,9 +575,26 @@ def _start_reporter(diag: Diagnostics, pipeline: VisionPipeline):
             while not self._stop.wait(0.05):
                 if self._limiter is None or not self._limiter.ready():
                     continue
-                text = f"{diag.format_line()} | {pipeline.stats.describe()}"
+                # Where the sound is being placed goes FIRST. It is the field that
+                # moves when you move, and the line is truncated to the terminal
+                # width - so anything appended last is the first thing lost, which
+                # is exactly what happened when this was tacked on the end.
+                target = "-"
+                if audio is not None:
+                    source = getattr(audio, "source", None)
+                    if source is not None:
+                        if source.target_present:
+                            target = (f"az{source.pointer_azimuth_deg:+6.1f}"
+                                      f" el{source.pointer_elevation_deg:+5.1f}"
+                                      f" {source.pointer_distance_m:4.2f}m")
+                        else:
+                            target = "no target"
+                text = (f"target {target:<22} | {diag.format_line()} | "
+                        f"{pipeline.stats.describe()}")
+                import shutil
                 import sys
-                sys.stdout.write("\r" + text[:200].ljust(200))
+                width = max(40, shutil.get_terminal_size((110, 24)).columns - 1)
+                sys.stdout.write("\r" + text[:width].ljust(width))
                 sys.stdout.flush()
                 diag.write_json()
 

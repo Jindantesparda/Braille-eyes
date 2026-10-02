@@ -26,18 +26,42 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WITH_HRTF=1
 SKIP_TESTS=0
+WITH_BLUETOOTH=0
 
 for arg in "$@"; do
     case "$arg" in
         --no-hrtf)   WITH_HRTF=0 ;;
         --no-tests)  SKIP_TESTS=1 ;;
+        --bluetooth) WITH_BLUETOOTH=1 ;;
         -h|--help)
             sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-            echo "Options: --no-hrtf  --no-tests"
+            echo "Options: --no-hrtf  --no-tests  --bluetooth"
             exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
+
+if [ "$WITH_BLUETOOTH" = "1" ]; then
+    cat <<'EOF'
+
+  Bluetooth headphones: read this before judging the result.
+
+  AirPods speak AAC over Bluetooth and add roughly 150-250 ms of latency, against
+  a 10.7 ms block deadline. This project is a real-time navigation aid, so that
+  delay is not a detail: at walking speed it is about 30 cm of position error, and
+  it breaks the link between what you hear and what is happening. Anything with a
+  3.5 mm plug will beat Bluetooth by an order of magnitude - but the Pi 5 has no
+  jack, so USB or HDMI is the low-latency option here.
+
+  Bluetooth is still fine for confirming that audio flows, that left and right are
+  the right way round, and that distance changes the sound. It is not fine for
+  judging whether the spatialisation feels immediate.
+
+  After pairing, watch the reported latency:  python3 run.py noise
+  If it prints a figure in the hundreds of ms, that is Bluetooth, not the code.
+
+EOF
+fi
 
 banner() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 note()   { printf '  %s\n' "$*"; }
@@ -84,8 +108,21 @@ PKGS=(
     python3-h5py         # reads the SOFA HRTF file
     python3-sounddevice  # PortAudio bindings
     libportaudio2        # the library sounddevice binds to
+    alsa-utils           # aplay/amixer/speaker-test, to prove audio works at all
     curl                 # for the HRTF download
 )
+if [ "$WITH_BLUETOOTH" = "1" ]; then
+    # The Pi 5 has no 3.5 mm jack, so a headset is USB, HDMI or Bluetooth. A Lite
+    # image carries none of the Bluetooth audio plumbing, so the AirPods will pair
+    # and then never appear as an output device.
+    PKGS+=(
+        bluez                     # the Bluetooth daemon and bluetoothctl
+        pulseaudio                # sound server; the ALSA bluetooth plugin alone is fragile
+        pulseaudio-module-bluetooth
+        libspa-0.2-bluetooth      # PipeWire's bluetooth support, if PipeWire is in use
+    )
+fi
+
 if [[ "$SKIP_TESTS" -eq 0 ]]; then
     PKGS+=(python3-venv)  # not required, but useful for the player's own scripts
 fi
@@ -200,7 +237,19 @@ else
     warn "full log: /tmp/sv_tests.log"
 fi
 
-note "listing audio output devices..."
+note "checking ALSA playback hardware..."
+if command -v aplay >/dev/null 2>&1; then
+    if aplay -l 2>/dev/null | grep -q "^card"; then
+        aplay -l 2>/dev/null | grep "^card" | sed 's/^/    /'
+    else
+        warn "no ALSA playback devices found. Check that /boot/firmware/config.txt"
+        warn "contains 'dtparam=audio=on' and reboot."
+    fi
+else
+    warn "aplay not available; install alsa-utils to test audio independently"
+fi
+
+note "listing audio output devices (what the project will use)..."
 if (cd "$APP_DIR" && "$PYTHON" run.py devices --all 2>/dev/null | head -14 | sed 's/^/    /'); then
     :
 else
@@ -218,11 +267,19 @@ cat <<EOF
       $PYTHON run.py explore --no-ui --motion to-fro --device Headphones
 
   To hear something, headphones must be plugged into the Pi itself - audio comes
-  out of the Pi, not out of the machine you are SSH'd in from.  If the default
-  device is wrong, pick one from the list above by name:
+  out of the Pi, not out of the machine you are SSH'd in from.
 
-      $PYTHON run.py devices
-      $PYTHON run.py explore --device "bcm2835 Headphones"
+  Raspberry Pi OS Lite has no sound server: PortAudio talks straight to ALSA.
+  That is the good case - fewer layers and lower latency - but it also means
+  there is no system-wide "default sink".  The output is chosen per run, by name:
+
+      $PYTHON run.py devices                            # list what ALSA exposes
+      $PYTHON run.py explore --no-ui --motion to-fro              --device "bcm2835 Headphones"              # or "Headphones", or the index
+
+  To check the hardware independently of this project:
+
+      speaker-test -c 2 -t sine -D plughw:0,0    # is anything coming out at all?
+      alsamixer                                  # unmute and set the level
 
   Check the performance budget (the frame-rate question):
 

@@ -30,6 +30,8 @@ MODULES = (
     "test_core",
     "test_audio",
     "test_vision",
+    "test_camera_layout",
+    "test_calibration_board",
     "test_manual",
     "test_integration",
 )

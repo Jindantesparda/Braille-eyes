@@ -1,0 +1,114 @@
+{
+  "_comment": [
+    "Raspberry Pi 5 profile for the ELP-3D-1080P02 stereo module.",
+    "",
+    "Use with:  python3 run.py live --config config/stereo-single-pi.json --device Headphones",
+    "",
+    "This is stereo-single.json's camera settings combined with the performance",
+    "settings from pi5.json, because the Pi needs both. They are not optional:",
+    "stereo matching is O(pixels x disparities) and dominates the frame. Measured",
+    "on a 16-thread desktop, this module's 640x480-per-view frames cost 27.6 ms",
+    "for the disparity stage ALONE, which is already under 40 fps before any other",
+    "stage runs. A Pi 5 is several times slower again, so at full resolution it",
+    "would land in single-digit fps.",
+    "",
+    "The single most important setting is camera.rectify.resize_scale: 0.5. It",
+    "halves the rectified resolution, which quarters the pixel count and halves the",
+    "required disparity range, so the frame is roughly 5x cheaper. The depth window",
+    "is UNCHANGED, because Z_near = f*B/d_max and halving the resolution halves f as",
+    "well - only angular precision and field of view are given up.",
+    "",
+    "Verify on the board:  python3 run.py benchmark --fps-target 20",
+    "",
+    "Note that the calibration does NOT need redoing for the resize. The rectifier",
+    "scales the focal length with the image, and stores the scale it used, so the",
+    "depth maths stays consistent. Do re-run validate-calibration on the Pi once,",
+    "though - see the migration notes in the README."
+  ],
+
+  "camera": {
+    "layout": "side-by-side",
+    "device_index": 0,
+    "_why_device_index": [
+      "Confirm this on the Pi before trusting it: device indices are enumeration",
+      "order and shift when cameras are plugged in or a virtual camera appears.",
+      "",
+      "    python3 tools/probe_camera.py",
+      "",
+      "On Linux the module should appear as a V4L2 device. It may expose more than",
+      "one /dev/video node (a capture node and a metadata node), and OpenCV's index",
+      "does not always map to the one you expect."
+    ],
+    "backend": "auto",
+    "_why_backend": [
+      "auto resolves to V4L2 on Linux, which is the only backend that reliably",
+      "honours frame timestamps and lets auto-exposure be disabled - both matter",
+      "for stereo matching.",
+      "",
+      "The open() loop now requires a delivered frame before accepting a backend,",
+      "so a backend that opens and then stays silent is rejected and the next one",
+      "is tried. That is what makes a single config file work on both the desktop",
+      "and the Pi."
+    ],
+    "width": 640,
+    "height": 480,
+    "_why_resolution": [
+      "PER VIEW. The driver is asked for 1280x480 for this layout.",
+      "",
+      "The module only offers side-by-side modes, all MJPEG: 3840x1080,",
+      "2560x720, 1600x600, 1280x480 and 640x240. 1280x480 gives two 640x480",
+      "views, which is the size this was calibrated at."
+    ],
+    "swap_eyes": false,
+    "rectify": {
+      "resize_scale": 0.5,
+      "_why": "the single biggest win; see the note above"
+    }
+  },
+
+  "vision": {
+    "disparity": {
+      "num_disparities": 64,
+      "_why": "matches the half-resolution focal length, preserving the depth window"
+    },
+    "detector": {
+      "backend": "motion",
+      "every_n_frames": 2,
+      "_why": "motion detection needs no model at all; every 2nd frame halves its cost and the tracker bridges the gap"
+    },
+    "tracking": {
+      "max_age_s": 0.4,
+      "_why": "slightly longer than the default, so a 2-frame detection interval cannot expire a track"
+    }
+  },
+
+  "audio": {
+    "block_size": 1024,
+    "_why": [
+      "21.3 ms deadline instead of 10.7 ms.",
+      "",
+      "Measured on the Pi 5, with real-time scheduling (chrt -f 80):",
+      "",
+      "    block   worst block   deadline   margin",
+      "      512      8.929 ms   10.667 ms     16%",
+      "     1024      8.463 ms   21.333 ms     60%",
+      "",
+      "and without chrt -f 80, at 512, the worst block was 17.140 ms - past the",
+      "deadline, which is an audible dropout.",
+      "",
+      "Note what those numbers say: the MEAN render cost is 0.6 ms, so the spike is",
+      "not compute. It is the scheduler preempting the audio thread, and real-time",
+      "priority is what fixes it. Once that is in place the remaining question is",
+      "only how much margin to keep against the occasional stall that still gets",
+      "through - 1024 keeps 60% against 16%, for 10.7 ms of extra latency that is",
+      "invisible next to the ~180 ms Bluetooth itself adds.",
+      "",
+      "Always run under chrt -f 80:",
+      "    sudo chrt -f 80 .venv/bin/python run.py live --config config/stereo-single-pi.json"
+    ]
+  },
+
+  "diagnostics": {
+    "print_hz": 1.0
+  }
+}

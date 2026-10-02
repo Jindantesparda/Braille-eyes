@@ -451,7 +451,8 @@ class _BenchRectifier:
 
 
 def benchmark_frame_rate(config: Config, *, target_fps: float = 20.0,
-                         cpu_scale: float = 5.0, verbose: bool = True) -> Dict:
+                         cpu_scale: Optional[float] = None,
+                         verbose: bool = True) -> Dict:
     """Measure the whole vision frame at several settings, for a target rate.
 
     Answers "will it hit N fps?" by timing rectification, detection, stereo matching
@@ -471,13 +472,28 @@ def benchmark_frame_rate(config: Config, *, target_fps: float = 20.0,
     from .vision.detection import Detection, create_detector
     from .vision.disparity import DisparityEngine, suggest_num_disparities
 
+    # If this is already an ARM64 board then it IS the deployment target and there
+    # is nothing to extrapolate - dividing by a made-up factor here would understate
+    # a real measurement by that factor.
+    if cpu_scale is None:
+        cpu_scale = 1.0 if platform.machine().lower() in ("aarch64", "arm64") else 5.0
+    measured_on_target = abs(cpu_scale - 1.0) < 1e-9
+
     near_limit = float(config.vision.depth.min_depth_m)
     baseline = 0.06
     base_width = config.camera.width
     base_height = config.camera.height
+    # The rectifier scales the frame before any of this work happens, so the size
+    # the pipeline actually sees is the captured size times this. Ignoring it made
+    # the "as configured" row measure a resolution the system never uses.
+    configured_scale = float(getattr(config.camera.rectify, "resize_scale", 1.0) or 1.0)
 
     candidates = [
-        ("default (as configured)", 1.00, config.vision.disparity.algorithm, 1),
+        # The first row is what this config actually runs. Everything after it is a
+        # cheaper alternative to compare against.
+        (f"as configured ({configured_scale:g}x)", configured_scale,
+         config.vision.disparity.algorithm, 1),
+        ("full resolution", 1.00, config.vision.disparity.algorithm, 1),
         ("half resolution", 0.50, "sgbm", 1),
         ("half res, detect every 2nd", 0.50, "sgbm", 2),
         ("half res, BM stereo", 0.50, "bm", 1),
@@ -549,6 +565,7 @@ def benchmark_frame_rate(config: Config, *, target_fps: float = 20.0,
     payload = {
         "target_fps": target_fps,
         "cpu_scale_assumed": cpu_scale,
+        "measured_on_target": measured_on_target,
         "near_limit_m": near_limit,
         "baseline_m": baseline,
         "configurations": results,
@@ -571,8 +588,9 @@ def _print_frame_rate(payload: Dict) -> None:
     print("  disparity range required, so the depth window is unchanged. What")
     print("  changes is angular precision and field of view.")
     print()
+    right_column = "measured" if payload.get("measured_on_target") else "est. Pi5"
     print(f"  {'configuration':<28} {'res':>9} {'disp':>5} {'this PC':>8} "
-          f"{'est. Pi5':>9} {'verdict':>9}")
+          f"{right_column:>9} {'verdict':>9}")
     for entry in payload["configurations"]:
         resolution = f"{entry['resolution'][0]}x{entry['resolution'][1]}"
         verdict = "OK" if entry["meets_target"] else "below target"
@@ -580,19 +598,27 @@ def _print_frame_rate(payload: Dict) -> None:
               f"{entry['num_disparities']:>5} {entry['fps_here']:>7.1f}  "
               f"{entry['fps_at_target_cpu']:>8.1f} {verdict:>9}")
     print()
-    print(f"  'this PC' is measured. 'est. Pi5' divides it by {scale:g}, and the")
-    print("  verdict compares that against the target. That factor is an")
-    print("  ASSUMPTION, not a measurement: an A76 core is roughly 3-4x slower than")
-    print("  a Zen 3 core on SIMD-heavy work, and the Pi 5 has 4 cores against 16")
-    print("  here. Measure on the real board before trusting it:")
-    print(f"      python run.py benchmark --fps-target {target:.0f}")
+    if payload.get("measured_on_target"):
+        print("  These are real numbers on the deployment architecture - this")
+        print("  machine reports aarch64, so no scaling factor is applied and the")
+        print("  verdict uses what was actually measured. That is the point of")
+        print("  running the benchmark here rather than on a desktop.")
+    else:
+        print(f"  'this PC' is measured. 'est. Pi5' divides it by {scale:g}, and the")
+        print("  verdict compares that against the target. That factor is an")
+        print("  ASSUMPTION, not a measurement: an A76 core is roughly 3-4x slower")
+        print("  than a Zen 3 core on SIMD-heavy work, and the Pi 5 has 4 cores")
+        print("  against 16 here. Measure on the real board before trusting it:")
+        print(f"      python run.py benchmark --fps-target {target:.0f}")
     print()
     meeting = [e for e in payload["configurations"] if e["meets_target"]]
     if meeting:
         best = max(meeting, key=lambda e: e["fps_at_target_cpu"])
-        print(f"  Cheapest configuration that reaches {target:.0f} fps at the assumed")
-        print(f"  scaling: {best['label']} at {best['resolution'][0]}x"
-              f"{best['resolution'][1]}, estimated {best['fps_at_target_cpu']:.0f} fps")
+        basis = "measured" if payload.get("measured_on_target") else "estimated"
+        print(f"  Cheapest configuration that reaches {target:.0f} fps: "
+              f"{best['label']}")
+        print(f"  at {best['resolution'][0]}x{best['resolution'][1]}, "
+              f"{basis} {best['fps_at_target_cpu']:.0f} fps")
     else:
         print(f"  No measured configuration reaches {target:.0f} fps at the assumed")
         print("  scaling. Reduce the resolution further, enlarge the stereo block")

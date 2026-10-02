@@ -1,0 +1,134 @@
+{
+  "_comment": [
+    "Profile for a stereo module that puts BOTH views in ONE frame, split down the",
+    "middle, instead of exposing two separate capture devices.",
+    "",
+    "Use with:  python run.py live --config config/stereo-single.json",
+    "",
+    "Before using it, confirm the layout and the split point on your own module:",
+    "",
+    "    python tools/probe_camera.py --indices 0,1,2,3",
+    "",
+    "That reports whether a frame really contains two views (it checks that one half",
+    "is the other half shifted horizontally, which is what makes a pair a pair), and",
+    "writes the frames to PNG so you can see the layout.  A module that merely",
+    "stretches one sensor across a wider frame is NOT a stereo pair, and no setting",
+    "here will make it one - the probe distinguishes the two cases.",
+    "",
+    "The three settings that matter:",
+    "",
+    "  camera.layout          \"side-by-side\" (left/right) or \"top-bottom\" (upper/lower)",
+    "  camera.device_index    which capture device carries the combined frame",
+    "  camera.swap_eyes       true if the sound field comes out mirrored",
+    "",
+    "camera.width/height stay the PER-VIEW size.  For a side-by-side layout the code",
+    "asks the driver for twice the width, so 640x480 here means a 1280x480 frame.",
+    "This keeps calibration, rectification and the depth maths identical between the",
+    "single-device and two-device layouts.",
+    "",
+    "Check the result with:  python run.py live --config config/stereo-single.json",
+    "A wrong split or swapped eyes produces plausible-looking images and wrong",
+    "depths, so the startup warnings are worth reading rather than skimming."
+  ],
+  "camera": {
+    "layout": "side-by-side",
+    "device_index": 0,
+    "_why_swap_eyes": [
+      "Left and right are easy to get backwards, and getting them backwards mirrors",
+      "the entire sound field. Someone walking on your right is announced on your",
+      "left. That is worse than no spatialisation, because it is confidently wrong.",
+      "",
+      "To check: hold an object clearly to your RIGHT. If the sound goes left, set",
+      "camera.swap_eyes to true. Decide it by what you hear, not by which half of the",
+      "frame looks like 'the left camera' - the mounting orientation is what decides,",
+      "and it is not visible in the image."
+    ],
+    "swap_eyes": false,
+    "_why_split_fraction": [
+      "Where the split falls, as a fraction of the frame. 0.5 is exactly the middle",
+      "and is right for most modules.",
+      "",
+      "If your module has a band of dead pixels between the two sensors, leave this",
+      "at 0.5 and use inner_margin_px instead - a single cut point cannot exclude a",
+      "band, because the band must land inside one view or the other."
+    ],
+    "split_fraction": 0.5,
+    "inner_margin_px": 0,
+    "_why_resolution": [
+      "Per-view resolution. The driver is asked for twice this along the split axis.",
+      "",
+      "Start at 640x480. If the device refuses that combined size it will fall back",
+      "to something else, and check_resolutions will say so at startup - the depth",
+      "would otherwise be quietly wrong, because intrinsics are resolution-specific."
+    ],
+    "width": 640,
+    "height": 480,
+    "rectify": {
+      "resize_scale": 1.0,
+      "_why": "the views are already small; halving them again costs precision with no frame-rate need on a desktop"
+    },
+    "_why_device_index": [
+      "Which capture index carries the combined frame.",
+      "",
+      "This is the fragile setting, and it caused real confusion: device indices are",
+      "enumeration order, so they SHIFT when other cameras are plugged in, unplugged,",
+      "or when a virtual camera appears. During development of this file the stereo",
+      "module moved between indices 0, 1 and 2 across sessions, and a session spent",
+      "testing index 2 was testing a different camera entirely.",
+      "",
+      "Confirm before each session with:",
+      "",
+      "    python tools/probe_camera.py",
+      "",
+      "It prints a preview of each index and says which ones look like a stereo pair.",
+      "",
+      "On this machine the module enumerates as '3D USB Camera' (VID_32E4 PID_0035)",
+      "and lands at index 0 under the DSHOW backend. To list names yourself:",
+      "",
+      "    ffmpeg -list_devices true -f dshow -i dummy",
+      "",
+      "A virtual camera such as OBS or a vendor privacy filter will take an index too",
+      "and can push the real device down."
+    ],
+    "_module": [
+      "ELP / SVPRO 3D-1080P02 style dual-lens UVC module.",
+      "",
+      "Every mode it offers is side-by-side MJPEG, so there is no single-camera mode",
+      "to fall back to and the layout is never in doubt:",
+      "",
+      "    3840x1080 -> 2 x 1920x1080",
+      "    2560x720  -> 2 x 1280x720",
+      "    1600x600  -> 2 x  800x600",
+      "    1280x480  -> 2 x  640x480   <- used here",
+      "     640x240  -> 2 x  320x240",
+      "",
+      "MJPEG only, in practice: YUY2 is offered but is bandwidth-limited (1 fps at",
+      "3840x1080, 5 fps at 2560x720), so the usable modes are all MJPEG.",
+      "",
+      "Verify the mode list with:  ffmpeg -f dshow -list_options true -i video=\"3D USB Camera\""
+    ],
+    "backend": "auto",
+    "_why_backend": [
+      "auto, which now works on every platform.",
+      "",
+      "This used to be pinned to \"dshow\" because the backend fallback never triggered",
+      "on Windows: MSMF opened this module and reported 1280x480 correctly, then never",
+      "delivered a frame - and being *configured* was the only test, so MSMF was",
+      "accepted and DSHOW was never tried. The open() loop now requires an actual",
+      "frame before accepting a backend, so auto resolves correctly: DSHOW on Windows,",
+      "V4L2 on Linux. The same config file therefore works on the desktop and the Pi."
+    ]
+  },
+  "vision": {
+    "detector": {
+      "backend": "motion",
+      "_why": "dependency-free, and a stereo module used for this purpose is usually pointed at people who move"
+    }
+  },
+  "audio": {
+    "block_size": 256
+  },
+  "diagnostics": {
+    "print_hz": 1.0
+  }
+}
