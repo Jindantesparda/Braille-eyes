@@ -468,6 +468,151 @@ python run.py benchmark --fps-target 20    # frame-rate analysis for a target
 
 ---
 
+## Measured on real hardware
+
+Everything in this section was run on the actual deployment target, not extrapolated.
+The numbers above are from the development machine; these are from the Pi.
+
+**Target:** Raspberry Pi 5 Model B Rev 1.1 — 4× Cortex-A76, `aarch64`, Debian
+Trixie, Python 3.13.5, 990 MiB RAM reported, booting from a 6.9 GB SD card.
+**Reference:** Windows desktop, AMD64, 16 threads, used for the section above.
+
+Reproduce any of it with:
+
+```bash
+cd ~/soundvision
+sudo chrt -f 80 .venv/bin/python run.py benchmark --config config/stereo-single-pi.json --cpu-scale 1
+```
+
+`--cpu-scale 1` says "no scaling — this machine **is** the target". Without it the
+benchmark divides by an assumed factor and understates a real measurement by that
+factor; on `aarch64` it now detects this automatically and applies no scaling.
+
+### Audio — the only hard deadline in the system
+
+512-sample blocks, 10.667 ms budget:
+
+| run | `audio.render` mean | worst block | deadline | verdict |
+|---|---|---|---|---|
+| plain | 0.522 ms | **17.140 ms** | 10.667 ms | **dropout** |
+| `chrt -f 80` | 0.532 ms | 8.929 ms | 10.667 ms | ok, 16% margin |
+| `chrt -f 80`, 1024 blocks | 0.608 ms | 8.463 ms | 21.333 ms | ok, **60% margin** |
+
+Other stages at 512 blocks: `hrtf.render` 0.192 ms, `noise.generate` 0.034 ms.
+Total single-stream cost is **5% of the deadline**.
+
+Three things this measurement settled:
+
+- **The Pi handles audio easily.** 0.5 ms of work against a 10.7 ms deadline — the
+  callback could be twenty times slower and still make it.
+- **The spikes are scheduling, not compute.** A 17 ms block on work that normally
+  takes 0.5 ms is a 32× excursion. No amount of arithmetic explains it; the
+  scheduler preempting the audio thread does. `chrt -f 80` is the fix, and the
+  mean barely moved (0.522 → 0.532 ms) because the mean was never the problem.
+- **`chrt` reduced the spikes but did not remove them.** An 11.571 ms excursion
+  appeared in `hrtf.render` — whose mean is 0.249 ms — on a later run under
+  `chrt`. Hence 1024-sample blocks: 60% margin against 16%, for 10.7 ms of extra
+  latency that is invisible next to Bluetooth's ~180 ms.
+
+### Vision — the frame rate
+
+The *stage* benchmark at the captured resolution (640×480, 112 disparities):
+
+| stage | mean | p95 | worst |
+|---|---|---|---|
+| `vision.disparity` | 73.55 / 74.58 / 66.58 ms | 75.0 / 78.2 / 68.5 ms | 91.3 ms |
+| `vision.detect` (motion) | 7.69 / 8.34 / 7.12 ms | 8.13 / 8.54 / 7.60 ms | 9.20 ms |
+| `vision.depth` | 0.19 ms | 0.20 ms | 0.25 ms |
+
+Three separate runs; the third was under `chrt -f 80`, which is consistently
+faster because the vision thread is not being preempted either.
+
+**These are at 640×480, which is not the configured size.** The config runs at
+`rectify.resize_scale: 0.5`, so the pipeline actually processes 320×240. Do not
+read 73.55 ms as the running cost.
+
+### Vision — the actual frame rate, measured
+
+`run.py benchmark --fps-target 20 --cpu-scale 1` **on the Pi**:
+
+| configuration | res | disp | **fps** |
+|---|---|---|---|
+| **as configured (`resize_scale: 0.5`)** | **320×240** | **64** | **82.8** |
+| half res, detect every 2nd frame | 320×240 | 64 | 100.4 |
+| half res, BM stereo | 320×240 | 64 | 80.6 |
+| third resolution | 218×162 | 48 | 242.9 |
+| full resolution | 640×480 | 112 | 6.1 |
+
+**82.8 fps against a 20 fps target — four times over.** No resolution compromise is
+needed on this board.
+
+Every configuration above keeps the **same 0.23 m near limit**, which is why
+`--cpu-scale 1` matters here: the table is comparable across rows, and the depth
+window is unchanged. What changes is angular precision and field of view.
+
+### The scaling assumption was pessimistic
+
+The frame-rate table previously estimated Pi performance as "desktop ÷ 5". The
+measured ratio for the disparity stage is:
+
+```
+desktop  27.6 ms   (640x480, 112 disparities, measured live over 355 frames)
+Pi       66.6-74.6 ms
+ratio    ~2.4-2.7x
+```
+
+So the estimate was roughly **twice as pessimistic** as reality. The ÷5 figure came
+from an A76-vs-Zen3 argument and a core-count comparison; the actual gap on
+SIMD-heavy stereo work is smaller. This is the case for measuring on the target
+rather than reasoning about it — the reasoning was not wrong in kind, only in size,
+and it would have driven an unnecessary resolution cut.
+
+### Camera
+
+| | |
+|---|---|
+| requested | 1280×480 (640×480 per view) |
+| delivered | **1280×480, exactly** |
+| backend | `auto` → V4L2 on Linux |
+
+After `rectify.resize_scale: 0.5`, `live` reports:
+
+```
+stereo      : sgbm d=[0,64] block=5 depth 0.23-14.86 m
+```
+
+`f·B` at half resolution is `247.6 × 0.06 = 14.86`, so `Z(64) = 0.23 m` — the same
+near limit as full resolution with 128 disparities, as the scaling argument
+predicts.
+
+**The Windows calibration transferred unchanged.** The intrinsics are in pixels at
+640×480 per view and V4L2 delivers exactly that, so no recalibration was needed. Had
+the driver delivered 1280×720, or scaled, or cropped, the calibration would have
+been silently invalid.
+
+### Calibration
+
+| | |
+|---|---|
+| views | 43 |
+| stereo RMS | **0.231 px** (first attempt: 0.92 px over 19 views) |
+| baseline | **60.00 mm** — matching a 60 mm ruler measurement of the lens centres |
+| coverage spread | 0.123 / 0.118 (target > 0.12), 4/4 quadrants |
+| left/right distortion `k3` | 0.063 / 0.013 (first attempt: 0.942 / 0.030) |
+
+The first attempt's 30× asymmetry in `k3` between two identical sensors was the
+signature of under-constrained coverage, not a hardware fault — it collapsed to 5×
+once the board was properly tilted through the frame.
+
+### Memory
+
+237 MB peak, 152 MB settled — measured on the development machine, and small enough
+that it is not a consideration on any Pi. Note the board reports 990 MiB despite
+the Pi 5 being sold in 2/4/8/16 GB variants; whichever limit that is, it is roughly
+4× what the application needs.
+
+---
+
 ## Installing on a Raspberry Pi
 
 ### Do I have to install anything?
@@ -546,30 +691,43 @@ ethernet and everything keeps working.
 So the only question is how to get the packages on. Three routes:
 
 **1. Ethernet to your router — nothing to do.** The Pi picks up an address by DHCP
-and is online automatically. Find it with `ssh user@raspberrypi.local`, or from your
-router's list of connected devices if mDNS does not resolve.
+and is online automatically. Find it with `ssh braille@raspberrypi.local`, or from
+your router's list of connected devices if mDNS does not resolve.
 
 **2. Ethernet straight into your laptop — the Pi has a link but no internet.**
 You have to share the laptop's connection. Windows: *Settings → Network → Mobile
 hotspot*, or right-click the Wi-Fi adapter → Properties → Sharing → "Allow other
 network users to connect through this computer's Internet connection", selecting the
 ethernet adapter. macOS: *System Settings → General → Sharing → Internet Sharing*,
-from Wi-Fi to Ethernet. Linux: a NAT rule or a bridge. The Pi then reaches the
-internet through your laptop, and you can SSH to it over the same cable.
+from Wi-Fi to Ethernet. Linux: a NAT rule or a bridge.
 
-**3. No internet on the Pi at all.** Download the `.deb` packages on another machine
-for the Pi's architecture and install them with `dpkg -i`, or pre-download the wheels
-with `pip download --platform manylinux_2_17_aarch64`. This works but is fiddly —
-the apt route with the Pi briefly online is much less trouble.
+Windows ICS puts the Pi on `192.168.137.0/24` with the laptop as `192.168.137.1`,
+so the Pi is reachable at an address in that range — on this build,
+`braille@192.168.137.156`. If the upstream network has a **captive portal**, plain
+HTTP through the share resets part-way through every download; see
+[A1](#a1-apt-resets-every-download--connection-reset-by-peer). The one-line fix is
+to switch apt to HTTPS.
+
+**3. No internet on the Pi at all.** Pre-download the wheels on the PC and copy
+them, then install with `--no-index`. This is a supported route, not a workaround —
+see [A4](#a4-apt-still-cannot-fetch--install-from-wheels-instead) for the exact
+commands. It is how this build was actually set up.
 
 ### Headless setup, no monitor
 
 You never need a screen, including for the first boot. In **Raspberry Pi Imager**,
 press the settings gear before writing the card and set the hostname, username,
-password, Wi-Fi credentials and *Enable SSH* there. The Pi then comes up reachable:
+password, Wi-Fi credentials and *Enable SSH* there. On this build that was user
+`braille`, host `raspberrypi`, network SSID `STRIX`, which gives:
 
 ```bash
-ssh youruser@raspberrypi.local
+ssh braille@raspberrypi.local
+```
+
+If mDNS does not resolve (common over ICS), use the address directly:
+
+```bash
+ssh braille@192.168.137.156
 ```
 
 If `.local` does not resolve, use the IP from your router, or `ping raspberrypi.local`
@@ -682,32 +840,72 @@ python3 run.py benchmark --fps-target 20       # the frame-rate question, measur
 
 ## Raspberry Pi notes
 
-**Short answer: yes, 20 fps is comfortably achievable on a Pi 5 - but not with the
-default settings.** The default 640x480 configuration with 128 disparities does not
-reach 20 fps on a Pi 5 at any plausible scaling factor, even the most optimistic.
-Halving the resolution does, with a 2-3x margin, and costs you no depth range.
+**Short answer: yes — measured at 82.8 fps on a Pi 5, four times the 20 fps
+target.** No resolution compromise is needed beyond the one already in
+`config/stereo-single-pi.json`.
 
-There is no 1 GB Pi 5; the board comes in 2 / 4 / 8 / 16 GB. It does not matter for
-this system either way, because **memory is not the constraint** — see below.
+Everything below was measured on `braille@192.168.137.156` — a Raspberry Pi 5 Model
+B Rev 1.1, 4x Cortex-A76, `aarch64`, Debian Trixie, Python 3.13.5. See
+[Measured on real hardware](#measured-on-real-hardware) for the full numbers.
+
+> **Correction to an earlier version of this section.** It claimed there is no 1 GB
+> Pi 5, and that the board comes only in 2/4/8/16 GB. That is what the published
+> lineup says, but this board — `cat /proc/device-tree/model` returns
+> `Raspberry Pi 5 Model B Rev 1.1` — reports **990 MiB** from `/proc/meminfo`.
+> Whichever is right, memory is not the constraint: the application peaks at 237 MB.
+> The earlier text also presented an "Est. Pi 5" column extrapolated by dividing the
+> desktop figures by five, and offered that extrapolation as the basis for cutting
+> the resolution. It has been replaced with measurements, and it was **about twice
+> as pessimistic as reality**.
 
 ### What actually limits the frame rate
 
-Stereo matching is `O(pixels x disparities)` and dominates everything else. Measured
-on a 16-thread Zen 3 desktop, whole frame (rectify + detect + stereo + depth), all
-configurations at the same 0.30 m near limit:
+Stereo matching is `O(pixels x disparities)` and dominates everything else.
+Measured **on the Pi**, whole frame (rectify + detect + stereo + depth), all
+configurations at the same 0.23 m near limit:
 
-| Configuration | Resolution | Disparities | This PC | Est. Pi 5 | 20 fps? |
-|---|---|---:|---:|---:|---|
-| default | 640x480 | 112 | 46 fps | ~9 fps | no |
-| half resolution | 320x240 | 64 | 220 fps | ~44 fps | **yes** |
-| half res, detect every 2nd | 320x240 | 64 | 223 fps | ~45 fps | **yes** |
-| half res, BM stereo | 320x240 | 64 | 197 fps | ~39 fps | **yes** |
-| third resolution | 218x162 | 48 | 453 fps | ~91 fps | **yes** |
+| Configuration | Resolution | Disparities | On the Pi | 20 fps? |
+|---|---|---:|---:|---|
+| default | 640x480 | 112 | 6.1 fps | no |
+| **as configured** (`resize_scale: 0.5`) | **320x240** | **64** | **82.8 fps** | **yes** |
+| half res, detect every 2nd | 320x240 | 64 | 100.4 fps | yes |
+| half res, BM stereo | 320x240 | 64 | 80.6 fps | yes |
+| third resolution | 218x162 | 48 | 242.9 fps | yes |
 
-The "Est. Pi 5" column divides by 5, which is an **assumption, not a measurement**:
-an A76 core is roughly 3-4x slower than a Zen 3 core on SIMD-heavy work, and the Pi
-has 4 cores against 16 here. What makes the conclusion robust is the sensitivity,
-which you can reproduce:
+Reproduce it:
+
+```bash
+cd ~/soundvision
+sudo chrt -f 80 .venv/bin/python run.py benchmark --config config/stereo-single-pi.json --cpu-scale 1
+```
+
+`--cpu-scale 1` means "no scaling — this machine is the target". On `aarch64` the
+benchmark now detects that automatically. Without it the table divided every
+measurement by five and stamped "below target" on a configuration that clears it
+several times over.
+
+**The default really does fail, and the half-resolution setting really does pass.**
+That part of the earlier analysis was right: full resolution measured 6.1 fps on the
+Pi, below even the estimates for it.
+
+### Why the estimate was twice as pessimistic
+
+Before measuring, this section estimated Pi performance as "desktop / 5". The
+measured ratio, stage for stage:
+
+```
+disparity    desktop 27.6 ms   ->   Pi 66.6-74.6 ms      ~2.4-2.7x
+```
+
+The 5x figure came from an A76-versus-Zen3 argument plus a core-count comparison.
+Not wrong in kind, only in size — but it was heading toward a resolution cut that
+turned out to be unnecessary, and on a project where the resolution drives the
+angular precision, that is a real cost.
+
+The sensitivity table below is kept because it shows the conclusion was robust to
+the error: half resolution passes at every factor up to 10x, so being wrong by 2x
+did not change the recommendation. Being robust to a wrong number is not the same
+as having the right one, though — the right one took ten seconds to measure.
 
 | Assumed slowdown | default 640x480 | half res 320x240 |
 |---|---:|---:|
@@ -718,25 +916,13 @@ which you can reproduce:
 | 15x | 3 fps — fail | 14 fps — fail |
 
 The default fails at **every** factor. Half resolution passes up to a 10x slowdown —
-twice the pessimistic end of the realistic range. That is the whole finding.
+twice the pessimistic end of the realistic range.
 
 ```bash
 python run.py benchmark --fps-target 20               # measure your own machine
 python run.py benchmark --fps-target 20 --cpu-scale 8 # with a pessimistic factor
-python run.py live --config config/pi5.json           # the recommended profile
+python run.py live --config config/stereo-single-pi.json   # the recommended profile
 ```
-
-### Why halving the resolution is nearly free
-
-This is the part that makes the recommendation cheap rather than a compromise.
-`Z_near = f * B / num_disparities`. Halving the resolution halves the focal length
-`f`, so the disparity range needed to cover the same depth halves as well — the two
-cancel, and **the depth window is unchanged**. You give up angular precision and
-field of view; you do not give up the ability to see the obstacle in front of you.
-
-`config/pi5.json` therefore sets `camera.rectify.resize_scale: 0.5` with
-`vision.disparity.num_disparities: 64`, plus motion detection every second frame and a
-512-sample audio block.
 
 ### What slows down does *not* break
 
@@ -872,38 +1058,688 @@ section with a fact.
 
 ## Troubleshooting
 
-**"HRTF spatialization disabled"** — the SOFA file is missing or unreadable. The
-system falls back to dual-mono rather than failing, so the rest of the chain still
-works. Run `python run.py check-hrtf`.
+Everything in this section is a real failure that happened while bringing this
+project up on `braille@192.168.137.156` (a headless Raspberry Pi 5 running
+Raspberry Pi OS Trixie, `aarch64`, Python 3.13.5). The commands are the ones that
+were actually run, with this project's names and paths, not placeholders.
 
-**Sound is centred and never moves** — you are in dual-mono bypass (no HRTF data),
-or `--no-hrtf` was passed.
+Names used throughout:
+
+| | |
+|---|---|
+| Pi host, over ICS | `braille@192.168.137.156` |
+| Pi host, over mDNS | `braille@raspberrypi.local` |
+| project directory on the Pi | `~/soundvision` |
+| venv interpreter | `~/soundvision/.venv/bin/python` |
+| Pi config | `config/stereo-single-pi.json` |
+| AirPods MAC | `58:93:E8:16:C1:D1` |
+| Wi-Fi network | SSID `STRIX` |
+
+---
+
+### A. Bringing up a new Pi
+
+#### A1. `apt` resets every download — `Connection reset by peer`
+
+```
+Error reading from server - read (104: Connection reset by peer)
+```
+
+`apt update` fetches the small `InRelease` files fine, then dies part-way through
+every package download. Small requests succeed, larger ones fail.
+
+**Cause:** the network was a phone/PC hotspot behind a **captive portal**, which
+intercepts port 80 (plain HTTP) to inject its login page. Debian's sources default
+to `http://`, so every package fetch goes through the interceptor.
+
+**Diagnosis:** ping works, and a large ping works, so it is not MTU:
+
+```bash
+ping -c 3 8.8.8.8
+ping -c 2 -M do -s 1400 8.8.8.8
+curl -sI --max-time 20 https://deb.debian.org/debian/ | head -1
+```
+
+If the last one returns `HTTP/2 200`, HTTPS works and HTTP does not.
+
+**Fix — switch the sources to HTTPS.** This one change fixed everything, and apt
+then works normally:
+
+```bash
+sudo sed -i 's|http://deb\.debian\.org|https://deb.debian.org|g' /etc/apt/sources.list.d/*.sources
+sudo sed -i 's|http://archive\.raspberrypi\.com|https://archive.raspberrypi.com|g' /etc/apt/sources.list.d/*.sources
+grep -h URIs /etc/apt/sources.list.d/*.sources
+sudo apt update
+```
+
+Expect `Fetched 1,067 kB in 4s` and no resets. **Keep this in mind for any fresh
+install on that network** — it is a one-line fix that saves an hour.
+
+#### A2. `curl` refuses HTTPS on Windows — `CRYPT_E_REVOCATION_OFFLINE`
+
+Running `curl` from Git Bash on the PC to fetch a `.deb`:
+
+```
+curl: (35) schannel: next InitializeSecurityContext failed:
+CRYPT_E_REVOCATION_OFFLINE - the revocation function was unable to check
+revocation because the revocation server was offline
+```
+
+**Cause:** Windows' `curl` uses schannel, which insists on a certificate
+revocation check. The captive portal blocks the revocation server, so curl refuses
+every HTTPS connection — while `pip` fetched 99 MB happily, because Python uses its
+own certificate bundle and does not ask.
+
+**Fix:** use Python, not curl, for downloads on the PC. This worked on the same
+URL that curl had just failed on:
+
+```bash
+python -c "
+import urllib.request, ssl
+u = 'https://deb.debian.org/debian/pool/main/p/portaudio19/libportaudio2_19.6.0-1.2%2bb3_arm64.deb'
+with urllib.request.urlopen(u, timeout=60, context=ssl.create_default_context()) as r:
+    open('libportaudio2.deb','wb').write(r.read())
+"
+```
+
+#### A3. `pip install` is refused — PEP 668
+
+Debian Trixie marks its system Python as externally managed, so `pip install`
+into it is refused. `--break-system-packages` can break OS tooling that shares
+that interpreter.
+
+**Fix:** use a venv (`python3 -m venv ~/soundvision/.venv`), which is what this
+project uses anyway. See A4 for the offline variant.
+
+#### A4. `apt` still cannot fetch — install from wheels instead
+
+`apt` needs several hundred megabytes for OpenCV and its dependency tree. The
+equivalent **aarch64 wheels are about 95 MB**, come from PyPI rather than the
+Debian mirror, and `pip` resumes and retries far better than `apt`.
+
+The PC cannot run the Pi's `apt` (different architecture), but `pip` *can* fetch
+another platform's wheels:
+
+```cmd
+cd "C:\Users\Munya\Sound Vision"
+.venv\Scripts\python.exe -m pip download --dest "C:/Users/Munya/pi_wheels" ^
+    --platform manylinux2014_aarch64 --python-version 3.13 ^
+    --only-binary=:all: --retries 20 --timeout 60 ^
+    numpy scipy opencv-python-headless h5py sounddevice
+```
+
+Then copy and install on the Pi:
+
+```cmd
+scp -r C:\Users\Munya\pi_wheels braille@192.168.137.156:/home/braille/
+```
+
+```bash
+cd ~/soundvision
+python3 tools/install_from_wheels.py --wheels ~/pi_wheels
+```
+
+The installer creates the venv and uses `--no-index`, so that step needs **no
+network at all**. Run everything afterwards with `.venv/bin/python`.
+
+#### A5. `opencv-python` drags in the entire Mesa/LLVM/Vulkan stack
+
+Installing the *GUI* build of OpenCV on Debian pulls this in, purely because it
+links against `libGL.so.1`:
+
+```
+libllvm19, libz3-4, libvulkan1, mesa-libgallium, mesa-vulkan-drivers,
+libgl1-mesa-dri, libdrm-amdgpu1, libwayland-*, libdisplay-info2, ...
+```
+
+Several hundred megabytes, to display a window a headless Pi can never show.
+
+**Fix:** use the **headless** build, which has no `libGL` dependency at all and is
+14 MB smaller:
+
+```bash
+cd ~/soundvision
+.venv/bin/pip uninstall -y opencv-python
+.venv/bin/pip install --no-index --find-links ~/pi_wheels opencv-python-headless
+.venv/bin/python -c "import cv2; print(cv2.__version__)"
+```
+
+Expect `cv2 5.0.0`.
+
+**What you give up:** no `imshow`, so `calibrate` and `explore` cannot open
+windows. Everything else works headless — `live --no-show`, `--no-audio`,
+`tools/grab_frames.py`, `benchmark`. The commands that need a window now say so in
+plain English instead of raising `AttributeError` from inside a render loop.
+
+`tools/install_from_wheels.py --gui` installs the GUI build if you later attach a
+monitor.
+
+#### A6. `sounddevice` fails — `PortAudio library not found`
+
+```bash
+sudo apt install -y libportaudio2
+```
+
+If apt still cannot manage even that, the whole chain is three small packages.
+Get the exact URLs from the Pi (instant, no network), then download them on the PC
+with **Python, not curl** (see A2):
+
+```bash
+sudo apt-get install --print-uris -y libportaudio2 2>/dev/null | grep -oE "http://[^']+"
+```
+
+That returned exactly three:
+
+```
+libopus0_1.5.2-2_arm64.deb
+libjack-jackd2-0_1.9.22~dfsg-4_arm64.deb
+libportaudio2_19.6.0-1.2+b3_arm64.deb
+```
+
+Then:
+
+```cmd
+scp -r C:\Users\Munya\pi_debs braille@192.168.137.156:/home/braille/
+```
+```bash
+sudo dpkg -i ~/pi_debs/*.deb
+.venv/bin/python -c "import sounddevice as sd; print(sd.query_devices())"
+```
+
+#### A7. `scp` "Could not resolve hostname c"
+
+```
+scp C:\Users\Munya\soundvision.tgz braille@192.168.137.156:~/
+ssh: Could not resolve hostname c: Name or service not known
+```
+
+**Cause:** the command was typed into an SSH session **on the Pi**, not on the PC.
+`scp` on the Pi tried to treat `C:\Users\...` as a remote hostname.
+
+**Tell them apart by the prompt:**
+
+| terminal | prompt |
+|---|---|
+| PC (Git Bash / cmd) | `C:\Users\Munya>` or `~ via ... ❯` |
+| the Pi | `braille@raspberrypi:~ $` |
+
+`scp` and `pip download` run on the **PC**. Everything else runs on the **Pi**.
+
+#### A8. Files drift out of sync between PC and Pi
+
+Copying one changed file at a time eventually leaves the Pi with a mixture — the
+symptom is an import that "should" exist:
+
+```
+ImportError: cannot import name 'gui_available' from 'soundvision.camera.capture'
+```
+
+**Fix — sync the whole tree rather than one file.** Run on the **PC**:
+
+```cmd
+cd "C:\Users\Munya\Sound Vision"
+scp -r soundvision config tools tests run.py braille@192.168.137.156:/home/braille/soundvision/
+```
+
+`.venv` is not included, so the install survives. `cv2`, `config/` and `tools/`
+are all merged over the existing copies.
+
+---
+
+### B. Camera and calibration
+
+#### B1. One camera module shows two windows, one of them empty
+
+The module is a single UVC device carrying **both views side by side in one
+frame**. The fix is `camera.layout: "side-by-side"` with `device_index`, which
+makes the code request `1280x480` and split it into two `640x480` views. See
+[Camera layouts](#camera-layouts-two-devices-or-one-frame-with-both-views).
+
+#### B2. `camera.backend` had to be set per platform
+
+On Windows, MSMF opened the module, reported `1280x480` correctly, and then never
+delivered a frame. Because being *configured* was the only test, MSMF was accepted
+and DSHOW was never tried — so `backend` had to be pinned to `dshow` on Windows and
+`v4l2` on Linux.
+
+**Fixed in the code:** `open()` now requires a delivered frame before accepting a
+backend, so `camera.backend: "auto"` is correct on every platform and one config
+file works on the desktop and the Pi. On the Pi, verify with:
+
+```bash
+.venv/bin/python tools/probe_camera.py
+```
+
+#### B3. The driver must deliver exactly `1280x480`
+
+The calibration is in pixels at 640×480 per view. If V4L2 delivers anything else,
+every depth is wrong by a fixed factor with no error anywhere.
+
+```bash
+.venv/bin/python tools/grab_frames.py --config config/stereo-single-pi.json --out ~/frames
+```
+
+You want:
+
+```
+requested     : 1280x480 (640x480 per view)
+delivered     : 1280x480
+-> the driver honoured the request exactly
+```
+
+It warns if the delivered size differs. Copy the frames back and compare against
+the desktop:
+
+```bash
+scp -r braille@192.168.137.156:/home/braille/frames ~/frames_pi
+```
+
+`left.png` and `right.png` carry an amber thirds grid, a red centre crosshair and
+a green line at the split — cropping shows up immediately.
+
+#### B4. The calibration baseline was wrong by a factor of two
+
+Solved baseline `32.49 mm` against a module specified at ~60 mm. **Cause:** the
+board's real square size was passed to the solver as the default 25 mm. This is a
+pure scale error — focal lengths and distortion are angular and unaffected, only
+the translation scales.
+
+**Fix without recapturing** (43 good views are worth keeping):
+
+```bash
+python tools/rescale_calibration.py --true-baseline 0.060
+```
+
+It rewrites `config/calibration.json` and keeps the previous version as
+`calibration.json.bak`. **Measure the lens separation with a ruler** — that is the
+ground truth, and it is the number that scales every distance the system reports.
+
+If you prefer to recapture, pass the real size:
+
+```cmd
+.venv\Scripts\python.exe run.py calibrate --config config/stereo-single.json ^
+    --squares-x 7 --squares-y 5 --square-size 0.045
+```
+
+#### B5. Poor coverage produces a plausible but wrong calibration
+
+Symptoms in the `quality` block: `stereo RMS` above ~0.5 px, `coverage spread`
+below 0.12, and left/right distortion coefficients that differ wildly (a `k3` of
+`0.94` against `0.03` on two identical sensors).
+
+**Cause:** the board stayed near the centre. Fronto-parallel views cannot
+determine the focal length or distortion — a real degeneracy of planar targets.
+
+**Fix:** move the board's centre through nine zones (four corners, four edge
+midpoints, centre), **tilting at each**, across three distances, for 20–30 views.
+Watch `coverage spread` climb above 0.12 with 4/4 quadrants. On the improved run
+this gave `stereo RMS 0.231 px` and left/right `k3` of `0.063` / `0.013`.
+
+#### B6. The calibration preview became unusable
+
+Three detector passes per view, run inline with the display. Measured cost on
+640×480:
+
+```
+board found     2.3 ms
+board absent   49.8 ms
+```
+
+Twenty times more expensive *exactly when you are aiming* — the board is not in
+view. The window appeared frozen.
+
+**Fixed in the code:** the preview uses one cheap pass, detecting every frame while
+the board is visible and backing off to every fourth frame while it is not. SPACE
+re-runs the full three-pass detection, so accuracy is spent once per capture
+rather than thirty times a second.
+
+#### B7. `tools/check_board.py` has no live preview
+
+It captures a single frame and prints. Useless for aiming. Use it with `--live` to
+get preview windows, or use `tools/grab_frames.py` to save and compare.
+
+#### B8. Camera indices shift when cameras are unplugged
+
+PortAudio and OpenCV indices are enumeration order, not identity. An index that
+pointed at your stereo module today can point at a webcam tomorrow, and the failure
+is silent. Prefer names, and re-run `tools/probe_camera.py` after changing what is
+plugged in.
+
+---
+
+### C. Audio on the Pi
+
+#### C1. `(no output devices found)`
+
+The Pi 5 has **no 3.5 mm jack**, nothing on HDMI, no USB audio, and nothing
+paired — so there is genuinely nothing for PortAudio to find.
+
+```bash
+cat /proc/asound/cards
+.venv/bin/python run.py devices
+```
+
+Use `--no-audio` to work on the vision side in the meantime; it needs no sound
+card at all:
+
+```bash
+sudo chrt -f 80 .venv/bin/python run.py live --config config/stereo-single-pi.json --no-audio
+```
+
+The graph still renders at the real block rate, so the pointer tracks and the
+numbers are real — only the samples are discarded.
+
+#### C2. Bluetooth pairs but will not connect — `br-connection-profile-unavailable`
+
+```
+Failed to connect: org.bluez.Error.Failed br-connection-profile-unavailable
+```
+
+Pairing succeeds; the connection fails. **Cause:** BlueZ has no A2DP endpoint to
+offer because **no sound server is running**. The headphones advertise A2DP
+correctly (UUID `0000110b`), but nothing on the Pi owns the audio side.
+
+```bash
+dpkg -l | grep -E 'pulseaudio|pipewire' | awk '{print $2}'
+pactl info 2>&1 | head -4
+```
+
+If `pactl` says `Connection refused`, no sound server is running.
+
+#### C3. Pairing the AirPods
+
+They only advertise while in pairing mode — **in the case, lid open, hold the
+button on the back until the light flashes white**:
+
+```bash
+bluetoothctl --timeout 12 scan on
+bluetoothctl devices
+```
+
+Look for `Device 58:93:E8:16:C1:D1 Munyaradzi's AirPods`. Then:
+
+```bash
+bluetoothctl pair 58:93:E8:16:C1:D1
+bluetoothctl trust 58:93:E8:16:C1:D1
+bluetoothctl connect 58:93:E8:16:C1:D1
+```
+
+`trust` makes them reconnect automatically next time.
+
+#### C4. PulseAudio is installed but "Connection refused"
+
+```
+pactl info
+Connection failure: Connection refused
+pa_context_connect() failed: Connection refused
+```
+
+`pulseaudio --start` returns **exit code 0** and does nothing. Run it verbose in
+the foreground to see why:
+
+```bash
+pgrep -a pulseaudio || echo "not running"
+timeout 6 pulseaudio -vvv --exit-idle-time=-1 --daemonize=no 2>&1 | tail -30
+```
+
+If it says:
+
+```
+E: [pulseaudio] pid.c: Daemon already running.
+E: [pulseaudio] main.c: pa_pid_file_create() failed.
+```
+
+…then a daemon **is** running but is wedged and not accepting connections — a
+stale start from an earlier session. Clear it and start clean:
+
+```bash
+pulseaudio --kill 2>/dev/null; sleep 1
+pkill -9 pulseaudio 2>/dev/null; sleep 1
+rm -f /run/user/1000/pulse/pid
+pulseaudio --start --exit-idle-time=-1
+pactl info | head -3
+```
+
+`--exit-idle-time=-1` stops it quitting when idle, which it otherwise does on a
+headless box — and then the audio device silently vanishes mid-session.
+
+Stop any competing backend first; `bluealsa` and PulseAudio will both try to claim
+the same A2DP transport:
+
+```bash
+sudo systemctl stop bluealsa bluealsa-aplay 2>/dev/null
+```
+
+#### C5. The AirPods connect, but the sink is mono
+
+Check the profile — you want **a2dp_sink** (stereo), not `headset-head-unit`
+(mono call mode):
+
+```bash
+pactl list short sinks
+pactl list short cards
+```
+
+Expect:
+
+```
+1  bluez_sink.58_93_E8_16_C1_D1.a2dp_sink  module-bluez5-device.c  s16le 2ch 44100Hz  SUSPENDED
+0  bluez_card.58_93_E8_16_C1_D1             module-bluez5-device.c
+```
+
+`SUSPENDED` is correct — it means nothing is playing yet. If the profile is wrong:
+
+```bash
+pactl set-card-profile bluez_card.58_93_E8_16_C1_D1 a2dp-sink
+pactl set-default-sink bluez_sink.58_93_E8_16_C1_D1.a2dp_sink
+```
+
+#### C6. `sudo` makes the audio device invisible
+
+This one is worth memorising, because the error message contradicts itself:
+
+```
+error: output device cannot do 2ch 48000.0 Hz float32: Error querying device -1
+Available devices:
+  (no output devices found)
+```
+
+…while `run.py devices` run *without* sudo lists two devices.
+
+**Cause:** `sudo` resets the environment. PulseAudio's ALSA plugin needs
+`XDG_RUNTIME_DIR` to find the socket at `/run/user/1000/pulse/native`. Without it
+the plugin cannot connect, PortAudio sees no devices, `device=-1`, and every
+settings check fails.
+
+Confirm it:
+
+```bash
+.venv/bin/python run.py devices
+sudo .venv/bin/python run.py devices
+sudo -E .venv/bin/python run.py devices
+```
+
+**Fix — do not use sudo at all.** Run once, log out and back in, and the rtprio
+limits let `chrt` work unprivileged:
+
+```bash
+# on the Pi, once
+echo "@audio - rtprio 95" | sudo tee /etc/security/limits.d/audio.conf
+echo "@audio - nice -19"  | sudo tee -a /etc/security/limits.d/audio.conf
+sudo usermod -aG audio braille
+exit
+```
+
+```bash
+# after reconnecting
+groups | tr ' ' '\n' | grep -c audio     # want 1
+ulimit -r                                 # want 95
+chrt -f 80 .venv/bin/python run.py noise  # no sudo, device visible
+```
+
+Group membership and `limits.d` are applied **when a login session is created**,
+so neither takes effect on a running session — there is no way to refresh in place.
+Until you re-login, `sudo -E` bridges it.
+
+#### C7. Block-time spikes cause dropouts — `worst block exceeded the deadline`
+
+The mean is fine and the worst block is not:
+
+```
+audio.render   0.538ms mean   0.544ms p95   worst 17.140ms
+worst observed block: 17.140 ms of 10.667 ms
+WARNING: the worst block exceeded the deadline, which would be an audible dropout.
+```
+
+A 32× spike on identical work is **scheduling, not compute**. On a Pi 5:
+
+| run | worst block | deadline | result |
+|---|---|---|---|
+| no `chrt` | 17.140 ms | 10.667 ms | dropout |
+| `chrt -f 80`, 512 | 8.929 ms | 10.667 ms | ok, 16% margin |
+| `chrt -f 80`, 1024 | 8.463 ms | 21.333 ms | ok, **60% margin** |
+
+**Fix:** real-time priority, and `audio.block_size: 1024` in
+`config/stereo-single-pi.json`. The 10.7 ms of extra latency is invisible next to
+the ~180 ms Bluetooth adds. Spikes still occur — the margin absorbs them.
+
+#### C8. `Sound is centred and never moves`
+
+You are in dual-mono bypass — the SOFA file is missing or unreadable — or
+`--no-hrtf` was passed. The system falls back to dual-mono rather than failing, so
+the rest of the chain still works. Run `.venv/bin/python run.py check-hrtf`.
+
+#### C9. Bluetooth latency is not a bug
+
+AirPods speak AAC over Bluetooth and add roughly **150–250 ms**, against a 10.7 ms
+block deadline. This is a real-time navigation aid, so at walking speed that is
+around 30 cm of position error, and it breaks the link between what you hear and
+what is happening.
+
+**It cannot be fixed in code.** Use it to confirm audio flows, that left and right
+are the right way round, and that distance changes the sound. Do **not** use it to
+judge whether the spatialisation feels immediate — for that you need a wired USB
+headset or DAC (~5–20 ms). The `latency` figure printed at startup tells you which
+you are listening to.
+
+---
+
+### D. Symptoms in the live status line
+
+`live` prints one line that updates in place. It leads with the target because
+that is the field that moves:
+
+```
+target az +18.4 el  -2.1  1.02m | cpu 2.1% | blk 0.51ms | xrun 0 | cam 92.0Hz | det 27.9Hz | stereo 15.7ms | vision 20.2ms
+```
+
+| field | meaning |
+|---|---|
+| `target` | where the sound is being placed — **this is the one that moves** |
+| `no target` | nothing detected. With the motion detector, nothing is moving |
+| `blk` | current block time; must stay under `block_size / sample_rate` |
+| `xrun` | dropouts. **Must stay 0** |
+| `cam`, `det` | camera and detector rates |
+| `vision` | ms per vision frame |
+| `age` | how stale the target is |
+
+**`live` is silent until something moves.** The detector is `motion` (MOG2), so a
+stationary scene produces no target and silence is correct, not a fault. Wave a
+hand about a metre away, and give MOG2 a few seconds to settle after the scene
+changes.
+
+**The status line is missing entirely** — `live` with `--render-to-wav` returns
+before the reporter starts, and `noise` uses a different reporter. Use `live`
+without `--render-to-wav`.
+
+---
+
+### E. Development notes
+
+#### E1. `--render-to-wav` with `live` produced silence
+
+The render loop ran flat out, finishing six seconds of audio in a fraction of a
+second, so the vision thread never published a target and the file was silent by
+construction. `--realtime` now paces the loop, and the banner says which mode you
+are in. Without `--realtime`, the output is silence and always was.
+
+#### E2. `run.py noise` was silent
+
+The graph is silent while the target slot holds no valid state — correct for
+`live`, where silence means "no object". But `cmd_noise` has no vision, so nothing
+ever published and stage 1 output silence forever. It now publishes a stationary
+target. Expect `pointer=live` in the status line.
+
+#### E3. Editing a repeated string hits the wrong place
+
+`realtime=args.realtime)` appears in three different subcommands in `run.py`. A
+plain string replace of the first occurrence landed in `cmd_simulate` instead of
+`cmd_live`, so `--no-audio` parsed, did nothing, and broke a command nobody was
+using. **Scope edits to the enclosing function** and verify the constructed
+command rather than assuming the code says what you meant.
+
+#### E4. The benchmark divided by five while running on the target
+
+`cpu_scale` defaulted to 5.0 — "this machine is five times faster than the
+deployment target". On `aarch64` it **is** the target, so a real 82.8 fps was
+reported as 16.5 and stamped "below target". It now detects the architecture and
+applies no scaling.
+
+It also ignored `camera.rectify.resize_scale`, so the "as configured" row
+benchmarked 640×480 for a config that runs at 320×240. Both fixed. Measured on the
+Pi 5 with the current config: **82.8 fps** against a 20 fps target.
+
+#### E5. Quality metadata was discarded on load
+
+The writer groups RMS, view count and board geometry under `quality` and `board`
+sections; the loader read them from the top level. A loaded calibration therefore
+always reported `stereo RMS 0.000 px over 0 views`, which also **disabled the
+high-reprojection-error warning**, since that compares `stereo_rms_px` against a
+threshold. Fixed to read both spellings.
+
+#### E6. OpenCV 5 API changes
+
+Three, all found the hard way. None are obvious from the error text.
+
+| what | OpenCV 4 | OpenCV 5 | symptom |
+|---|---|---|---|
+| `findChessboardCorners` corners | `(N,1,2)` | `(N,2)` | `IndexError` at `corners[:, 0, 0]` on a *successful* detection |
+| `stereoRectify` translation | `(3,)` accepted | needs `(3,1)` | `gemm` assertion `a_size.width == len`, naming neither the argument nor the shape |
+| HOG people detector | present | removed | `AttributeError`; `available_backends()` now probes instead of assuming |
+
+The second is the nastiest: it fails at `Rectifier` construction, so `live`,
+`validate-calibration` and the whole runtime fail on a calibration that is
+perfectly good.
+
+#### E7. Every camera path must go through the factory
+
+`calibration.py`, `rectification.py` and `mount_calibration.py` each built
+`StereoCameraPair` directly at one point, which silently broke single-device
+stereo. They now all call `open_stereo_camera()`. If you add a camera path, use
+the factory.
+
+---
+
+### F. General
+
+**"HRTF spatialization disabled"** — the SOFA file is missing or unreadable. Run
+`python run.py check-hrtf`.
+
+**Sound is mirrored (left comes from the right)** — should be impossible: the HRTF
+loader converts directions from the dataset's own declared frame, and
+`tools/check_hrtf.py` asserts the mapping against measured interaural differences.
+If it happens, run `check-hrtf` and read which convention it detected.
+
+**Everything is rotated by a constant angle** — the mounting transform is
+uncalibrated. Run `python run.py calibrate-mount`. On this build it reports all
+zeros, which assumes the module sits exactly level with the ears.
 
 **Everything sounds distant / the near limit is wrong** — `num_disparities` is too
 small for the depth you need. See
 [the disparity range](#the-disparity-range-sets-your-usable-depth-window).
 
-**Sound is mirrored (left comes from the right)** — this should be impossible: the
-HRTF loader converts directions from the dataset's own declared frame, and
-`tools/check_hrtf.py` asserts the mapping against measured interaural differences.
-If it happens, run `check-hrtf` and read its output; it will say which convention it
-detected.
-
-**Everything is rotated by a constant angle** — the mounting transform is
-uncalibrated. Run `python run.py calibrate-mount`.
-
 **Target switches too often** — raise `vision.selection.switch_stability_s`, or
-lower `hysteresis_ratio` (further from 1.0 means a bigger required margin). Check
-the rejected-switch count in the diagnostics.
-
-**Crackling or dropouts** — check `xrun` in the status line and the `worst block`
-figure in the summary. If the worst block approaches the budget, raise
-`audio.block_size`. If it is fine but you still hear clicks, check that the volume
-is not clipping the limiter.
-
-**Camera opens but delivers no frames** — on Windows several backends report a
-device as opened and then never produce a frame. `list_cameras` probes with a real
-read for this reason. Try `--set camera.backend=DSHOW`.
+lower `hysteresis_ratio`. Check the rejected-switch count in the diagnostics.
 
 **The calibration is rejected** — deliberately. A bad calibration produces depths
 that look plausible and are wrong by tens of percent, which is worse than failing.
