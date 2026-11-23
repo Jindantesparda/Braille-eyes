@@ -621,7 +621,7 @@ Yes, but only once, and there is a script for it:
 
 ```bash
 git clone <your repo> ~/SoundVision     # or copy the folder over
-cd ~/SoundVision
+cd ~/soundvision
 bash tools/install_pi.sh
 ```
 
@@ -736,7 +736,7 @@ to check. Windows 10 1803 and later resolve mDNS natively; older systems need Bo
 Once in:
 
 ```bash
-cd ~/SoundVision
+cd ~/soundvision
 bash tools/install_pi.sh
 ```
 
@@ -751,6 +751,95 @@ python3 run.py explore --no-ui --motion to-fro --device Headphones
 That is the whole test bench, fully headless: the automatic motion modes mean you can
 judge approaching, receding and all the directions without ever seeing a window. Only
 dragging by mouse needs a screen.
+
+### This build's credentials
+
+> **These are real credentials, not examples.** They were used to bring up
+> `braille@192.168.137.156`. If this README goes into a public repository, a shared
+> drive, or a colleague's hands, **delete this section first** - or replace the
+> values with placeholders.
+>
+> For anything shared, prefer Raspberry Pi Imager's own settings (written to the
+> card, not to a document) or a `.env` file excluded from version control.
+
+| | |
+|---|---|
+| Wi-Fi SSID (Windows Mobile Hotspot) | `STRIX` |
+| Wi-Fi password | `75]49Kx2` |
+| Country / regulatory domain | `GB` |
+| Pi hostname | `raspberrypi` |
+| Pi username | `braille` |
+| Pi password | `#PASSWORD123` |
+
+The user was created from Raspberry Pi Imager's settings gear, which writes a
+`cloud-init` `user-data` onto the boot partition. The same can be done by hand, by
+placing `user-data`, `network-config` and `meta-data` there before first boot. Two
+things to get right, both of which cost time on this build:
+
+- **Quote the password.** An unquoted `#Password123` in YAML starts a comment and
+  the password silently becomes null. `"#PASSWORD123"` in quotes is fine.
+- **Bump `instance_id`** after editing `user-data`, or `cloud-init` treats the
+  config as already applied and skips it silently. Editing the file alone does
+  nothing.
+
+The hotspot password contains `]`, so quote it in any shell command that touches it:
+
+```bash
+nmcli device wifi connect STRIX password '75]49Kx2'
+```
+
+Connect to the Pi over that hotspot:
+
+```bash
+ssh braille@192.168.137.156
+```
+
+Windows Mobile Hotspot puts the PC at `192.168.137.1` and the Pi somewhere in
+`192.168.137.0/24`. That address is DHCP-assigned and can change between reboots;
+`ip route` on the Pi shows the current one, and the PC's
+`arp -a | findstr 192.168.137` lists what it has leased.
+
+### Finding the Pi after it boots
+
+The IP is DHCP-assigned over the Windows Mobile Hotspot and **can change between
+reboots**. The mDNS name does not, so try that first. Run these on the PC in `cmd`:
+
+| order | command | when it works |
+|---|---|---|
+| 1 | `ping raspberrypi.local` | mDNS resolves - Windows 10 1803+ does this natively |
+| 2 | `ping -4 raspberrypi.local` | resolves but Windows is trying link-local IPv6 first |
+| 3 | `ping 192.168.137.156` | the address this build last used; may be stale |
+| 4 | `arp -a \| findstr 192.168.137` | lists every address your PC has leased on the hotspot |
+
+Windows Mobile Hotspot also lists connected devices under *Settings → Network →
+Mobile hotspot*. That is the authoritative view when the commands above disagree.
+
+Then connect:
+
+```cmd
+ssh braille@raspberrypi.local
+```
+
+or, with a known address:
+
+```cmd
+ssh braille@192.168.137.156
+```
+
+Password: `#PASSWORD123`
+
+Three things that look like failures but are not:
+
+- **The first ping times out.** The Pi needs 20-45 s to bring up Wi-Fi and sshd. If
+  the reply is `Destination host unreachable`, wait and try again.
+- **Ping works, ssh times out.** They use different protocols and different ports:
+  ICMP can pass while `sshd` is not running. Check on the Pi (over a monitor or
+  serial) with `sudo systemctl status ssh`, and make sure it is enabled:
+  `sudo systemctl enable --now ssh`. This is worth doing *before* you depend on
+  headless access.
+- **`raspberrypi.local` resolves to an IPv6 link-local address.** That is what
+  `ping -4` and the explicit IPv4 address are for; `ssh` over a scoped IPv6 address
+  (`fe80::...%18`) fails on Windows more often than not.
 
 ### Sound comes out of the Pi
 
