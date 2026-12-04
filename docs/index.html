@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Braille-Eyes — Sound Vision goggles</title>
+<meta name="description" content="Braille-Eyes: Sound Vision goggles. An assistive device that turns a camera's view of the world into a continuous, spatial sound you can hear the direction of.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='42' fill='%2369556d'/></svg>">
+</head>
+<body>
+
+<nav class="nav">
+  <span class="brand">Braille-Eyes</span>
+  <div class="nav-links">
+    <a href="#how">How it works</a>
+    <a href="#hearing">Why sound</a>
+    <a href="#field">Field test</a>
+    <a href="#demo">Watch</a>
+    <a href="#numbers">Results</a>
+    <a href="#limits">Limits</a>
+    <a href="#team">Team</a>
+  </div>
+</nav>
+
+<!-- ───────────────────────────── hero ───────────────────────────── -->
+<header class="hero">
+  <div class="hero-copy">
+    <p class="eyebrow">Braille-Eyes &middot; Sound Vision goggles</p>
+    <h1>Hearing where<br>things are.</h1>
+    <p class="lede">
+      A wearable that watches the room with twin cameras and turns what it sees
+      into a single continuous sound — one that moves left, right, near and far
+      as the thing it is tracking does.
+    </p>
+    <p class="lede small">
+      Not a beep that gets faster. A direction you can point at.
+    </p>
+    <div class="cta-row">
+      <a class="btn primary" href="#how">How it works</a>
+      <a class="btn" href="#numbers">See the measurements</a>
+    </div>
+  </div>
+
+  <div class="hero-visual">
+    <svg viewBox="0 0 420 420" class="head-svg" aria-label="Top view of a head with a moving sound source">
+      <defs>
+        <radialGradient id="glow">
+          <stop offset="0%" stop-color="#ae8787" stop-opacity=".55"/>
+          <stop offset="100%" stop-color="#ae8787" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="skull">
+          <stop offset="0%" stop-color="#faf8f4"/>
+          <stop offset="100%" stop-color="#e7e1da"/>
+        </radialGradient>
+      </defs>
+
+      <!-- range rings -->
+      <circle cx="210" cy="210" r="150" class="ring"/>
+      <circle cx="210" cy="210" r="100" class="ring faint"/>
+
+      <!-- head, top view: nose points up -->
+      <ellipse cx="210" cy="212" rx="52" ry="60" fill="url(#skull)" stroke="#cfc5bb" stroke-width="1.5"/>
+      <path d="M196 156 q14 -16 28 0" fill="none" stroke="#cfc5bb" stroke-width="1.5" stroke-linecap="round"/>
+      <!-- ears -->
+      <ellipse id="earL" cx="158" cy="214" rx="9" ry="15" fill="#cfc5bb"/>
+      <ellipse id="earR" cx="262" cy="214" rx="9" ry="15" fill="#cfc5bb"/>
+      <text x="146" y="252" class="ear-label">L</text>
+      <text x="268" y="252" class="ear-label">R</text>
+
+      <!-- the source -->
+      <circle id="sourceGlow" cx="330" cy="212" r="46" fill="url(#glow)"/>
+      <circle id="source" cx="330" cy="212" r="9" fill="#69556d"/>
+
+      <!-- line from head to source -->
+      <line id="sightline" x1="210" y1="212" x2="330" y2="212"
+            stroke="#69556d" stroke-width="1.2" stroke-dasharray="3 5" opacity=".45"/>
+    </svg>
+
+    <div class="readout">
+      <div class="readout-row">
+        <span class="readout-label">Direction</span>
+        <span id="azReadout" class="readout-value">+00.0°</span>
+      </div>
+      <div class="meter-pair">
+        <div class="meter">
+          <span class="meter-label">L</span>
+          <div class="meter-track"><div id="barL" class="meter-fill"></div></div>
+        </div>
+        <div class="meter">
+          <span class="meter-label">R</span>
+          <div class="meter-track"><div id="barR" class="meter-fill"></div></div>
+        </div>
+      </div>
+      <div class="readout-row">
+        <span class="readout-label">Distance</span>
+        <span id="distReadout" class="readout-value">1.40 m</span>
+      </div>
+      <p class="readout-note">What each ear receives. The difference is the direction.</p>
+    </div>
+  </div>
+</header>
+
+<!-- ───────────────────────────── problem ───────────────────────────── -->
+<section class="section reveal">
+  <p class="eyebrow">The problem</p>
+  <h2>Existing aids tell you <em>that</em> something is there.</h2>
+  <div class="two-col">
+    <p>
+      A cane finds the floor and the wall. A sonar device clicks faster as you
+      approach an obstacle. Both answer a yes/no question: <em>is something in
+      front of me?</em>
+    </p>
+    <p>
+      Neither tells you <strong>where</strong>. Is the doorframe to your left or
+      your right? Is the person standing still in front of you, or walking past
+      behind? Those are the questions that decide whether you move confidently or
+      stop and reach out.
+    </p>
+  </div>
+  <p class="pull">
+    The information is in the room already. It just needs to arrive as a direction.
+  </p>
+</section>
+
+<!-- ───────────────────────────── idea ───────────────────────────── -->
+<section class="section tinted reveal">
+  <p class="eyebrow">The idea</p>
+  <h2>One sound. It never restarts.</h2>
+  <div class="two-col">
+    <p>
+      Most audio feedback is discrete: a tone, a click, a spoken word. That works
+      for alerts, but it cannot express a continuous quantity like <em>direction</em>
+      — every beep is a separate event, and you have to reconstruct the meaning from
+      a sequence.
+    </p>
+    <p>
+      Sound Vision instead produces <strong>a single unbroken stream of noise</strong>,
+      spatialised so it appears to come from a point in space. Move the target, and
+      the point moves. Nothing starts or stops — so there is no rhythm to decode and
+      no moment where the sound "resets". Your hearing does the rest.
+    </p>
+  </div>
+  <div class="callout">
+    <span class="callout-mark">↺</span>
+    <p>
+      The source is created once at startup and never restarted. Every change is a
+      smooth parameter change on a sound that is already playing.
+    </p>
+  </div>
+</section>
+
+<!-- ───────────────────────────── how ───────────────────────────── -->
+<section class="section" id="how">
+  <p class="eyebrow">How it works</p>
+  <h2>Three steps, about forty times a second.</h2>
+
+  <div class="pipeline">
+    <article class="pipe-card reveal">
+      <div class="pipe-icon">
+        <svg viewBox="0 0 64 64"><rect x="6" y="18" width="22" height="28" rx="3"/><rect x="36" y="18" width="22" height="28" rx="3"/><circle cx="17" cy="32" r="3"/><circle cx="47" cy="32" r="3"/></svg>
+      </div>
+      <h3>Two views</h3>
+      <p>A single camera module carries two lenses a fixed distance apart — the same
+      trick your eyes use. Both views arrive together, in one frame.</p>
+    </article>
+
+    <article class="pipe-card reveal">
+      <div class="pipe-icon">
+        <svg viewBox="0 0 64 64"><path d="M8 44 L22 26 L34 38 L46 20 L56 30" fill="none" stroke-width="3"/><circle cx="46" cy="20" r="4"/></svg>
+      </div>
+      <h3>Distance</h3>
+      <p>The same object lands in a slightly different place in each view. That
+      offset — and how far apart the lenses are — gives its distance, without any
+      depth sensor.</p>
+    </article>
+
+    <article class="pipe-card reveal">
+      <div class="pipe-icon">
+        <svg viewBox="0 0 64 64"><path d="M12 32 q10 -14 20 0 t20 0" fill="none" stroke-width="3"/><circle cx="12" cy="32" r="3"/><circle cx="52" cy="32" r="3"/></svg>
+      </div>
+      <h3>Sound</h3>
+      <p>That position becomes a place in the audio field. Each ear gets a
+      slightly different signal — louder and a little earlier on the side the
+      object is on.</p>
+    </article>
+  </div>
+
+  <div class="diagram-wrap reveal">
+    <div class="diagram-caption">From frame to ear</div>
+    <div class="flow">
+      <div class="flow-node">Cameras</div>
+      <div class="flow-arrow"><span></span></div>
+      <div class="flow-node">Detect</div>
+      <div class="flow-arrow"><span></span></div>
+      <div class="flow-node">Depth</div>
+      <div class="flow-arrow"><span></span></div>
+      <div class="flow-node accent">Spatialise</div>
+      <div class="flow-arrow"><span></span></div>
+      <div class="flow-node accent">Headphones</div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────────── why hearing ───────────────────────────── -->
+<section class="section tinted" id="hearing">
+  <p class="eyebrow">Why sound</p>
+  <h2>Your ears already do this. We just give them something to work with.</h2>
+  <div class="two-col">
+    <p>
+      Human hearing locates sound using two cues: a sound on your left reaches the
+      left ear slightly <strong>louder</strong> and slightly <strong>sooner</strong>
+      than the right. Your brain reads that difference as a direction, instantly,
+      without training.
+    </p>
+    <p>
+      Headphones let us deliver each ear its own signal, so we can manufacture those
+      cues for an object that is not actually making any noise. The result is a
+      sound that appears to sit at a point in the room.
+    </p>
+  </div>
+
+  <div class="cue-grid">
+    <div class="cue reveal">
+      <div class="cue-visual">
+        <div class="cue-bar"><span style="--w:82%"></span></div>
+        <div class="cue-bar dim"><span style="--w:34%"></span></div>
+      </div>
+      <h4>Level</h4>
+      <p>The near ear is louder.</p>
+    </div>
+    <div class="cue reveal">
+      <div class="cue-visual">
+        <div class="cue-wave"><span></span><span></span><span></span></div>
+      </div>
+      <h4>Timing</h4>
+      <p>The near ear is a fraction of a millisecond earlier.</p>
+    </div>
+    <div class="cue reveal">
+      <div class="cue-visual">
+        <div class="cue-bar"><span style="--w:58%"></span></div>
+        <div class="cue-bar"><span style="--w:58%"></span></div>
+      </div>
+      <h4>Centre</h4>
+      <p>Equal on both sides means straight ahead.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────────── in use ───────────────────────────── -->
+<section class="section tinted" id="walking">
+  <p class="eyebrow">In use</p>
+  <h2>Walking, with the room in your ears.</h2>
+  <p class="lede small">
+    A chair ahead and to the right. The cue arrives before the cane does, so the
+    correction is one step to the left — not a stop, a reach, and a guess.
+  </p>
+
+  <div class="walk-wrap reveal">
+    <svg id="walkScene" viewBox="0 0 800 340" role="img"
+         aria-label="Top view of a person walking with a cane, past a chair and a bin, guided by a spatial sound cue">
+      <defs>
+        <pattern id="floorDots" width="30" height="30" patternUnits="userSpaceOnUse">
+          <circle cx="1.5" cy="1.5" r="1.1" fill="#d8d0c8"/>
+        </pattern>
+        <radialGradient id="walkGlow">
+          <stop offset="0%" stop-color="#ae8787" stop-opacity=".45"/>
+          <stop offset="100%" stop-color="#ae8787" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+
+      <rect x="0" y="0" width="800" height="340" rx="12" fill="#f3f1ea"/>
+      <rect x="0" y="0" width="800" height="340" rx="12" fill="url(#floorDots)"/>
+      <line x1="24" y1="52" x2="776" y2="52" stroke="#d2c9c0" stroke-width="3" stroke-linecap="round"/>
+      <text x="30" y="40" class="walk-wall">wall</text>
+
+      <!-- chair -->
+      <g id="walkA">
+        <rect x="298" y="150" width="64" height="48" rx="9" fill="#e7e2dc" stroke="#b9aca2" stroke-width="2"/>
+        <rect x="306" y="158" width="48" height="32" rx="5" fill="none" stroke="#cfc5bb" stroke-width="1.5"/>
+        <circle id="walkRingA" cx="330" cy="174" r="44" fill="none" stroke="#69556d" stroke-width="2" opacity="0"/>
+        <text x="330" y="224" class="walk-obj">chair</text>
+      </g>
+
+      <!-- bin -->
+      <g id="walkB">
+        <circle cx="600" cy="300" r="21" fill="#e7e2dc" stroke="#b9aca2" stroke-width="2"/>
+        <circle id="walkRingB" cx="600" cy="300" r="38" fill="none" stroke="#69556d" stroke-width="2" opacity="0"/>
+        <text x="600" y="272" class="walk-obj">bin</text>
+      </g>
+
+      <!-- the sound cue: a line from the walker to whatever is flagged -->
+      <line id="walkSight" x1="0" y1="0" x2="0" y2="0"
+            stroke="#69556d" stroke-width="2" stroke-dasharray="5 7" opacity="0"/>
+      <circle id="walkGlowDot" cx="0" cy="0" r="26" fill="url(#walkGlow)" opacity="0"/>
+
+      <!-- the walker -->
+      <g id="walkPerson" opacity="0">
+        <ellipse cx="0" cy="0" rx="17" ry="12" fill="#69556d" opacity=".92"/>
+        <circle cx="0" cy="0" r="9.5" fill="#f3f1ea" stroke="#69556d" stroke-width="2"/>
+        <path d="M12 0 L22 0" stroke="#f3f1ea" stroke-width="3" stroke-linecap="round"/>
+        <line x1="13" y1="7" x2="48" y2="26" stroke="#847180" stroke-width="2.5" stroke-linecap="round"/>
+      </g>
+
+      <g id="walkReadout" opacity="0">
+        <rect x="-46" y="-52" width="92" height="26" rx="7" fill="#69556d"/>
+        <text id="walkLabel" x="0" y="-34" class="walk-readout-text" text-anchor="middle">1.4 m · right</text>
+      </g>
+    </svg>
+
+    <p class="walk-caption">
+      The dashed line is the direction the sound is placed in. It leads the walker
+      by about a metre — enough time to change course without breaking stride.
+    </p>
+  </div>
+</section>
+
+<!-- ───────────────────────────── hardware ───────────────────────────── -->
+<section class="section">
+  <p class="eyebrow">The hardware</p>
+  <h2>Off-the-shelf parts, one small board.</h2>
+  <div class="spec-grid">
+    <div class="spec reveal"><span class="spec-k">Eyes</span><span class="spec-v">Stereo camera module</span><p>Two lenses on one PCB — rigidly fixed, so the geometry never drifts.</p></div>
+    <div class="spec reveal"><span class="spec-k">Brain</span><span class="spec-v">Raspberry Pi 5</span><p>Runs the vision and the audio together on four cores.</p></div>
+    <div class="spec reveal"><span class="spec-k">Output</span><span class="spec-v">Any stereo headphones</span><p>Binaural cues need one channel per ear.</p></div>
+  </div>
+</section>
+
+<!-- ───────────────────────────── build ───────────────────────────── -->
+  <div class="gallery">
+    <figure class="shot reveal">
+      <img src="assets/sensor.jpg" alt="The stereo camera module: two lenses mounted on a single circuit board, held in a hand" loading="lazy" decoding="async">
+      <figcaption>
+        <strong>The eyes.</strong> Two lenses on one board. Being rigidly fixed is
+        the point — the geometry the calibration measures cannot drift between
+        shots.
+      </figcaption>
+    </figure>
+    <figure class="shot reveal">
+      <img src="assets/case.jpg" alt="CAD render of the 3D-printed enclosure: a body and a snap-fit lid with a circular vent grille" loading="lazy" decoding="async">
+      <figcaption>
+        <strong>The shell.</strong> A 3D-printed body with a snap-fit lid and a
+        vented grille, designed around the boards rather than the other way round.
+      </figcaption>
+    </figure>
+    <figure class="shot reveal">
+      <img src="assets/components.jpg" alt="Components laid out on a desk: batteries, battery packs, enclosures, stereo camera modules, compute boards and cabling" loading="lazy" decoding="async">
+      <figcaption>
+        <strong>Before assembly.</strong> Stereo modules, compute boards, battery
+        packs and enclosures — off-the-shelf parts, assembled by hand.
+      </figcaption>
+    </figure>
+  </div>
+
+<!-- ───────────────────────────── field test ───────────────────────────── -->
+<section class="section" id="field">
+  <p class="eyebrow">Field test</p>
+  <h2>It was carried outside and used.</h2>
+  <div class="field-grid">
+    <figure class="shot wide reveal">
+      <img src="assets/field-test.jpg" alt="A person walking outdoors holding a laptop with the stereo sensor mounted on it, being guided around obstacles" loading="lazy" decoding="async">
+      <figcaption>
+        The sensor mounted on a laptop, steering a walker around obstacles in open
+        ground — before any of it was packaged.
+      </figcaption>
+    </figure>
+    <div class="field-copy">
+      <p>
+        The prototype runs on a laptop with the camera clipped to the lid. The
+        wearer holds it, listens, and walks — the sound moves as obstacles come
+        into view, and the correction happens in the body rather than in the eyes.
+      </p>
+      <p>
+        It is deliberately unglamorous. Testing on real ground, outdoors, with the
+        equipment held in two hands, is what turned a diagram into something that
+        could be demonstrated to a stranger.
+      </p>
+      <ul class="field-list">
+        <li>No special hardware beyond the sensor and headphones</li>
+        <li>Runs on battery, untethered</li>
+        <li>Tested by walking, not by simulation</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────────── demo ───────────────────────────── -->
+<section class="section" id="demo">
+  <p class="eyebrow">Seeing it work</p>
+  <h2>Two people trying it for the first time.</h2>
+  <p class="lede small">
+    Neither had used the device before. Both are being guided by the sound alone —
+    nothing on screen tells them where to walk.
+  </p>
+
+  <div class="video-grid">
+    <figure class="clip reveal">
+      <video controls preload="none" playsinline
+             poster="assets/test-walker-poster.jpg">
+        <source src="assets/test-walker.mp4" type="video/mp4">
+        Your browser cannot play this video.
+        <a href="assets/test-walker.mp4">Download it instead</a>.
+      </video>
+      <figcaption>
+        <strong>Outdoors.</strong> The sensor rides on the laptop; the wearer follows
+        the sound around obstacles they cannot see.
+      </figcaption>
+    </figure>
+
+    <figure class="clip reveal">
+      <video controls preload="none" playsinline
+             poster="assets/test-lady-poster.jpg">
+        <source src="assets/test-lady.mp4" type="video/mp4">
+        Your browser cannot play this video.
+        <a href="assets/test-lady.mp4">Download it instead</a>.
+      </video>
+      <figcaption>
+        <strong>Indoors.</strong> The laptop screen shows the live detection output
+        running behind her.
+      </figcaption>
+    </figure>
+  </div>
+
+  <p class="video-note">
+    Recorded on a phone, so you will not hear the spatial audio — that is playing in
+    the wearer's headphones, not in the room.
+  </p>
+</section>
+
+<!-- ───────────────────────────── numbers ───────────────────────────── -->
+<section class="section tinted" id="numbers">
+  <p class="eyebrow">Results</p>
+  <h2>Measured, not estimated.</h2>
+  <p class="lede small">All figures below were taken on the actual Raspberry Pi 5, not extrapolated from a desktop.</p>
+
+  <div class="stat-grid">
+    <div class="stat reveal"><div class="stat-num" data-count="82.8">0</div><div class="stat-label">frames per second</div><p>Against a 20 fps target — four times the headroom.</p></div>
+    <div class="stat reveal"><div class="stat-num">0.23<span>px</span></div><div class="stat-label">stereo calibration error</div><p>Sub-pixel alignment across 43 calibration views.</p></div>
+    <div class="stat reveal"><div class="stat-num">60<span>mm</span></div><div class="stat-label">lens separation</div><p>Measured on the module with a ruler, and recovered exactly.</p></div>
+    <div class="stat reveal"><div class="stat-num">5<span>%</span></div><div class="stat-label">of the audio deadline</div><p>The sound engine could be twenty times slower and still keep up.</p></div>
+  </div>
+
+  <div class="table-wrap reveal">
+    <table>
+      <thead><tr><th>What</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Vision pipeline</td><td>82.8 fps</td></tr>
+        <tr><td>Depth range</td><td>0.23 m – 14.9 m</td></tr>
+        <tr><td>Audio block deadline</td><td>21.3 ms, using 0.6 ms</td></tr>
+        <tr><td>Dropped audio blocks</td><td>0</td></tr>
+        <tr><td>Memory footprint</td><td>237 MB peak</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ───────────────────────────── limits ───────────────────────────── -->
+<section class="section" id="limits">
+  <p class="eyebrow">Limits</p>
+  <h2>What it does not do yet.</h2>
+  <div class="limit-list">
+    <div class="limit reveal">
+      <h4>It needs movement</h4>
+      <p>The current detector responds to change, so a perfectly still room
+      produces silence. That is deliberate — silence means "nothing to report" —
+      but it means object recognition is the next step.</p>
+    </div>
+    <div class="limit reveal">
+      <h4>Bluetooth costs latency</h4>
+      <p>Wireless headphones add roughly a fifth of a second. Enough to follow a
+      direction; too much to feel immediate. Wired headphones are the honest test.</p>
+    </div>
+    <div class="limit reveal">
+      <h4>It assumes a level mount</h4>
+      <p>Unless the camera's angle to the ears is calibrated, everything reads
+      slightly high or low. A one-off setup step, not yet automated.</p>
+    </div>
+    <div class="limit reveal">
+      <h4>It sees depth, not meaning</h4>
+      <p>It knows an object is 1.4 m away and 20° to the right. It does not yet know
+      that the object is a doorway.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────────── recognition ───────────────────────────── -->
+<section class="section tinted" id="recognition">
+  <p class="eyebrow">Recognition</p>
+  <h2>POTRAZ Innovation Expo 2025.</h2>
+  <div class="expo-grid">
+    <figure class="shot reveal">
+      <img src="assets/expo-team.jpg" alt="Team members and guests at the Innovation Expo, one holding the award certificate" loading="lazy" decoding="async">
+      <figcaption>
+        The team at the Innovation Expo with the award. The certificate is the one
+        being held.
+      </figcaption>
+    </figure>
+    <div class="expo-copy">
+      <p>
+        The project took <strong>second place — silver</strong> at the
+        <strong>POTRAZ Innovation Expo 2025</strong>, recognised for an approach to
+        assistive navigation built on continuous spatial audio rather than discrete
+        alerts.
+      </p>
+      <p>
+        <strong>Africa University</strong> has since backed the project with a seed
+        fund to continue development.
+      </p>
+      <p>
+        The demonstration that convinced people was not a slide. It was the sound:
+        a walker wearing headphones, hearing a chair move from "somewhere ahead" to
+        "a metre to your right", and stepping around it without stopping.
+      </p>
+      <div class="award-badge">
+        <span class="award-mark">&#9733;</span>
+        <span>2nd place &mdash; silver &middot; POTRAZ Innovation Expo 2025</span>
+      </div>
+      <div class="award-badge funded">
+        <span class="award-mark">&#9679;</span>
+        <span>Seed funded by Africa University</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────────── team ───────────────────────────── -->
+<section class="section" id="team">
+  <p class="eyebrow">The team</p>
+  <h2>Six people, one device.</h2>
+  <p class="lede small">
+    Built by a student team at Africa University — hardware, vision, audio and the
+    field testing that made it work outside a laboratory.
+  </p>
+
+  <div class="team-grid">
+    <article class="member reveal">
+      <span class="avatar" aria-hidden="true">MM</span>
+      <h4>Munyaradzi Mzite</h4>
+      <p>Team Leader &amp; Lead Programmer</p>
+    </article>
+    <article class="member reveal">
+      <span class="avatar" aria-hidden="true">TT</span>
+      <h4>Tadiwa Tasara</h4>
+      <p>Programmer</p>
+    </article>
+    <article class="member reveal">
+      <span class="avatar" aria-hidden="true">AP</span>
+      <h4>Akur Pandek</h4>
+      <p>Product Designer</p>
+    </article>
+    <article class="member reveal">
+      <span class="avatar" aria-hidden="true">CT</span>
+      <h4>Courtney Taga</h4>
+      <p>Brainstorming &amp; Product Development</p>
+    </article>
+    <article class="member reveal">
+      <span class="avatar" aria-hidden="true">EM</span>
+      <h4>Elise Mweranda</h4>
+      <p>Systems Field Tester &amp; User Feedback</p>
+    </article>
+    <article class="member reveal">
+      <span class="avatar" aria-hidden="true">VS</span>
+      <h4>Vanessa Simo</h4>
+      <p>User Interface Expert</p>
+    </article>
+  </div>
+</section>
+
+<!-- ───────────────────────────── status ───────────────────────────── -->
+<section class="section tinted closing">
+  <p class="eyebrow">Where it stands</p>
+  <h2>Working, on real hardware.</h2>
+  <p class="lede">
+    The full chain — camera, depth, tracking, spatial audio — runs on a Raspberry Pi 5
+    with a stereo module and headphones. The measurements above are from that machine.
+  </p>
+  <div class="status-row">
+    <span class="pill ok">Vision — working</span>
+    <span class="pill ok">Audio — working</span>
+    <span class="pill ok">On-hardware — measured</span>
+    <span class="pill">Object recognition — next</span>
+  </div>
+</section>
+
+<footer class="foot">
+  <span>Braille-Eyes</span>
+  <span class="dim">Sound Vision goggles · Raspberry Pi 5 · camera, depth and binaural audio in one pipeline</span>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

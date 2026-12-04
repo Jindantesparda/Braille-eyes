@@ -149,8 +149,22 @@ def main(argv=None) -> int:
     for name in ("combined.png", "left.png", "right.png"):
         print(f"    {name}")
     print()
-    print("  Copy them back and look:")
-    print(f"      scp -r YOURUSER@PI_IP:{out_dir} .")
+    # Print the real command, not a placeholder. The user is on the other end of an
+    # ssh session and cannot act on YOURUSER@PI_IP: that was a template that made it
+    # into the shipped output, and it is useless at exactly the moment it is shown.
+    import getpass
+    import socket
+    try:
+        # UDP connect sends no packets; it only asks the OS which local address it
+        # would route from, which is the one the PC needs.
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("8.8.8.8", 80))
+        this_ip = probe.getsockname()[0]
+        probe.close()
+    except Exception:
+        this_ip = "raspberrypi.local"
+    print("  Copy them back and look - run this on your PC, not here:")
+    print(f"      scp -r {getpass.getuser()}@{this_ip}:{out_dir} .")
     print()
     print("  What to check in left.png and right.png:")
     print("    - the amber thirds grid should sit on image content, not on a border")

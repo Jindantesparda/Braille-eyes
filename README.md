@@ -1,4 +1,4 @@
-# Sound Vision
+# Braille-Eyes — Sound Vision goggles
 
 A real-time assistive spatial-audio navigation system. A calibrated stereo camera
 pair detects objects, estimates their 3D positions, selects the nearest relevant
@@ -765,27 +765,27 @@ dragging by mouse needs a screen.
 | | |
 |---|---|
 | Wi-Fi SSID (Windows Mobile Hotspot) | `STRIX` |
-| Wi-Fi password | `75]49Kx2` |
+| Wi-Fi password | `11111111` |
 | Country / regulatory domain | `GB` |
 | Pi hostname | `raspberrypi` |
 | Pi username | `braille` |
-| Pi password | `#PASSWORD123` |
+| Pi password | `PASSWORD123` |
 
 The user was created from Raspberry Pi Imager's settings gear, which writes a
 `cloud-init` `user-data` onto the boot partition. The same can be done by hand, by
 placing `user-data`, `network-config` and `meta-data` there before first boot. Two
 things to get right, both of which cost time on this build:
 
-- **Quote the password.** An unquoted `#Password123` in YAML starts a comment and
-  the password silently becomes null. `"#PASSWORD123"` in quotes is fine.
+- **Quote the password.** An unquoted `#Password123` in YAML starts a comment
+  and the password silently becomes null. `"#Secret123"` in quotes is fine.
 - **Bump `instance_id`** after editing `user-data`, or `cloud-init` treats the
   config as already applied and skips it silently. Editing the file alone does
   nothing.
 
-The hotspot password contains `]`, so quote it in any shell command that touches it:
+Quote the hotspot password in any shell command that touches it:
 
 ```bash
-nmcli device wifi connect STRIX password '75]49Kx2'
+nmcli device wifi connect STRIX password '11111111'
 ```
 
 Connect to the Pi over that hotspot:
@@ -826,7 +826,7 @@ or, with a known address:
 ssh braille@192.168.137.156
 ```
 
-Password: `#PASSWORD123`
+Password: `PASSWORD123`
 
 Three things that look like failures but are not:
 
